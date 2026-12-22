@@ -18,6 +18,7 @@
   let activeGearBrush = null; // variant_id for 1-click enchant/gear paint across the 15-hero box
   let activePoolFilter = 'hot';
   let autoSaveTimer = null;
+  let pendingAutoSaveReason = null;
   let currentVisionFrameId = 0;
   let draftSlotOrigins = [Array(15).fill(null), Array(15).fill(null)];
   const capturedSideCache = { 0: { ids: null, hits: 0 }, 1: { ids: null, hits: 0 } };
@@ -50,15 +51,25 @@
     return parts.filter(Boolean).join('·');
   }
 
+  function resolveIconicVariantId(hid, vid) {
+    const h = Number(hid);
+    if (h === 37 && vid === 'acc_boots') return 'dog_boots';
+    if (h === 37 && vid === 'perfume_utility') return 'dog_perfume';
+    if (h === 99261 && vid === 'weapon_range_staff') return 'butterfly_range_staff';
+    if (h === 99261 && vid === 'weapon_burst_breaker') return 'butterfly_burst';
+    return vid;
+  }
+
   function toggleVariantOnHero(hid, vid, forceOn = null) {
-    const spec = variantSpec(vid);
+    const resolvedVid = resolveIconicVariantId(hid, vid);
+    const spec = variantSpec(resolvedVid);
     if (!spec) return false;
     if (!spec.universal && !(spec.applies_to_heroes || []).map(Number).includes(Number(hid))) {
       return false;
     }
     const cfg = heroConfig(hid);
     cfg.variants = Array.isArray(cfg.variants) ? cfg.variants.slice() : [];
-    const hasNow = cfg.variants.includes(vid);
+    const hasNow = cfg.variants.includes(resolvedVid);
     const nextOn = forceOn === null ? !hasNow : Boolean(forceOn);
     if (nextOn) {
       if (spec.exclusive_group) {
@@ -69,9 +80,9 @@
         );
         cfg.variants = cfg.variants.filter((x) => !sameGrp.has(x));
       }
-      if (!cfg.variants.includes(vid)) cfg.variants.push(vid);
+      if (!cfg.variants.includes(resolvedVid)) cfg.variants.push(resolvedVid);
     } else {
-      cfg.variants = cfg.variants.filter((x) => x !== vid);
+      cfg.variants = cfg.variants.filter((x) => x !== resolvedVid);
     }
     return true;
   }
@@ -506,8 +517,10 @@
   }
 
   // ---- Direct View Switch & 15-Hero / 4-Standard Configuration Workspace ----
-  function switchView(view) {
-    activeView = view === 'config' ? 'config' : 'bp';
+  async function switchView(view) {
+    const nextView = view === 'config' ? 'config' : 'bp';
+    const leavingConfig = activeView === 'config' && nextView === 'bp';
+    activeView = nextView;
     $('view-bp').hidden = activeView !== 'bp';
     $('view-config').hidden = activeView !== 'config';
     $('tab-view-bp').classList.toggle('active', activeView === 'bp');
@@ -517,6 +530,7 @@
     if (activeView === 'config') {
       renderConfigWorkspace();
     } else {
+      if (leavingConfig) await flushPendingAutoSave();
       renderDraft();
       runSolve();
     }
@@ -526,20 +540,34 @@
     return TIERS.find((t) => t.key === tierKey) || TIERS[1];
   }
 
+  async function flushPendingAutoSave() {
+    if (!pendingAutoSaveReason && !autoSaveTimer) return;
+    if (autoSaveTimer) {
+      clearTimeout(autoSaveTimer);
+      autoSaveTimer = null;
+    }
+    const reason = pendingAutoSaveReason || 'auto_flush';
+    pendingAutoSaveReason = null;
+    const hint = $('cfg-save-hint');
+    try {
+      const res = await api('/api/profile', 'POST', { profile, reason });
+      profile = res.profile;
+      boot.snapshots = res.snapshots;
+      if (hint) hint.textContent = '已自动保存';
+      renderTopStatus();
+    } catch {
+      if (hint) hint.textContent = '点右侧保存';
+    }
+  }
+
   function scheduleAutoSave(reason = 'auto_box') {
     const hint = $('cfg-save-hint');
     if (hint) hint.textContent = '保存中...';
+    pendingAutoSaveReason = reason;
     clearTimeout(autoSaveTimer);
-    autoSaveTimer = setTimeout(async () => {
-      try {
-        const res = await api('/api/profile', 'POST', { profile, reason });
-        profile = res.profile;
-        boot.snapshots = res.snapshots;
-        if (hint) hint.textContent = '已自动保存';
-        renderTopStatus();
-      } catch {
-        if (hint) hint.textContent = '点右侧保存';
-      }
+    autoSaveTimer = setTimeout(() => {
+      autoSaveTimer = null;
+      flushPendingAutoSave();
     }, 320);
   }
 
@@ -819,9 +847,13 @@
     }
     const hid = selectedHeroId;
     const cfg = heroConfig(hid);
-    const applicable = (boot.variants || []).filter(
-      (v) => v.universal || (v.applies_to_heroes || []).map(Number).includes(hid)
-    );
+    const applicable = (boot.variants || []).filter((v) => {
+      if (!v.universal && !(v.applies_to_heroes || []).map(Number).includes(hid)) return false;
+      // Hide redundant generic equivalents on iconic heroes that have dedicated variants.
+      if (Number(hid) === 37 && (v.variant_id === 'acc_boots' || v.variant_id === 'perfume_utility')) return false;
+      if (Number(hid) === 99261 && (v.variant_id === 'weapon_range_staff' || v.variant_id === 'weapon_burst_breaker')) return false;
+      return true;
+    });
     const enchants = applicable.filter((v) => v.category === 'enchant');
     const gearItems = applicable.filter((v) => v.category !== 'enchant');
     const combos = buildComboPresetsForHero(hid);
@@ -912,7 +944,11 @@
       </button>
     `).join('');
     pWrap.querySelectorAll('.preset-btn').forEach((btn) => {
-      btn.onclick = () => { profile.preset = btn.dataset.preset; renderPresetsAndRules(); };
+      btn.onclick = () => {
+        profile.preset = btn.dataset.preset;
+        renderPresetsAndRules();
+        scheduleAutoSave('set_preset');
+      };
     });
 
     $('must-ban-select').innerHTML = boot.weight_heroes.map((hid) => `<option value="${hid}">${esc(heroName(hid))}</option>`).join('');
@@ -925,6 +961,7 @@
         e.preventDefault();
         profile.must_ban = (profile.must_ban || []).filter((x) => x !== Number(a.dataset.delMb));
         renderPresetsAndRules();
+        scheduleAutoSave('remove_must_ban');
       };
     });
 
@@ -939,6 +976,7 @@
       b.onclick = () => {
         profile.rules_overlay = profile.rules_overlay.filter((r) => r.id !== b.dataset.delRule);
         renderPresetsAndRules();
+        scheduleAutoSave('remove_rule');
       };
     });
 
@@ -947,6 +985,8 @@
 
   async function saveProfile(reason = 'manual') {
     clearTimeout(autoSaveTimer);
+    autoSaveTimer = null;
+    pendingAutoSaveReason = null;
     const res = await api('/api/profile', 'POST', { profile, reason });
     profile = res.profile;
     boot.snapshots = res.snapshots;
@@ -1114,7 +1154,7 @@
     if ($('btn-cfg-auto-gear')) {
       $('btn-cfg-auto-gear').onclick = async () => {
         try {
-          await saveProfile('before_auto_gear');
+          await flushPendingAutoSave();
           const res = await api('/api/profile/auto-gear', 'POST', { overwrite: false });
           profile = res.profile;
           boot.snapshots = res.snapshots;
@@ -1128,7 +1168,7 @@
     if ($('btn-cfg-export')) {
       $('btn-cfg-export').onclick = async () => {
         try {
-          await saveProfile('before_export');
+          await flushPendingAutoSave();
           const res = await fetch('/api/profile/export', { cache: 'no-store' });
           if (!res.ok) throw new Error(`导出失败 (HTTP ${res.status})`);
           const text = await res.text();

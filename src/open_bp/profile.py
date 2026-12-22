@@ -185,6 +185,41 @@ def _clean_llm_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
     return cfg
 
 
+def _dedupe_variants_by_group(
+    variants: list[str],
+    pack: KnowledgePack | None,
+    *,
+    hero_id: int | None = None,
+) -> list[str]:
+    """Keep only applicable variants and at most one (the latest) variant per exclusive_group."""
+    if not variants:
+        return []
+    if pack is None:
+        return list(dict.fromkeys(variants))
+    kept_rev: list[str] = []
+    seen_ids: set[str] = set()
+    seen_groups: set[str] = set()
+    for vid in reversed(variants):
+        if vid in seen_ids:
+            continue
+        spec = pack.variants_by_id.get(vid)
+        if spec is None:
+            continue
+        if hero_id is not None and not spec.get("universal"):
+            applies = [int(x) for x in spec.get("applies_to_heroes") or []]
+            if hero_id not in applies:
+                continue
+        grp = str(spec.get("exclusive_group") or "").strip()
+        if grp:
+            if grp in seen_groups:
+                continue
+            seen_groups.add(grp)
+        seen_ids.add(vid)
+        kept_rev.append(vid)
+    kept_rev.reverse()
+    return kept_rev
+
+
 @dataclass(slots=True)
 class UserProfile:
     profile_name: str
@@ -285,8 +320,23 @@ class UserProfile:
             mapped: dict[str, Any] = {}
             for item in cleaned["heroes"]:
                 if isinstance(item, dict) and item.get("hero_id") is not None:
-                    mapped[str(int(item["hero_id"]))] = item
+                    try:
+                        mapped[str(int(item["hero_id"]))] = item
+                    except (TypeError, ValueError):
+                        continue
             cleaned["heroes"] = mapped
+        valid_heroes = set(int(k) for k in pack.catalog.get("heroes", {}).keys()) if pack else None
+        raw_box = _clean_int_list(cleaned.get("own_box"), limit=15)
+        if valid_heroes is not None:
+            raw_box = [h for h in raw_box if h in valid_heroes]
+        heroes_in = cleaned.get("heroes") if isinstance(cleaned.get("heroes"), dict) else {}
+        valid_hero_entries = 0
+        for k in heroes_in:
+            if str(k).isdigit() and (valid_heroes is None or int(k) in valid_heroes):
+                valid_hero_entries += 1
+        if not raw_box and valid_hero_entries == 0:
+            raise ValueError("导入文件不是有效的盒子配置：未找到有效英雄名单。")
+        cleaned["own_box"] = raw_box
         return cls.from_dict(cleaned, pack)
 
     @classmethod
@@ -295,11 +345,14 @@ class UserProfile:
         valid_presets = set(pack.presets_by_id.keys()) if pack else {"balanced"}
         own_box = _clean_int_list(raw.get("own_box"), limit=15)
         heroes_raw = raw.get("heroes") if isinstance(raw.get("heroes"), dict) else {}
-        heroes = {
-            str(int(k)): HeroConfig.from_dict(v, valid_variants=valid_variants)
-            for k, v in heroes_raw.items()
-            if str(k).isdigit()
-        }
+        heroes: dict[str, HeroConfig] = {}
+        for k, v in heroes_raw.items():
+            if not str(k).isdigit():
+                continue
+            hid = int(k)
+            cfg = HeroConfig.from_dict(v, valid_variants=valid_variants)
+            cfg.variants = _dedupe_variants_by_group(cfg.variants, pack, hero_id=hid)
+            heroes[str(hid)] = cfg
         for hid in own_box:
             heroes.setdefault(str(hid), HeroConfig())
         preset = str(raw.get("preset") or "balanced")
@@ -372,7 +425,7 @@ class UserProfile:
                     for v in cfg_patch["variants"]
                     if valid_variants is None or str(v) in valid_variants
                 ]
-                new_vars = list(dict.fromkeys(new_vars))
+                new_vars = _dedupe_variants_by_group(new_vars, pack, hero_id=hid)
                 if new_vars != current.variants:
                     diff.append(f"{name} 质变配装更新：{', '.join(new_vars) or '无'}")
                     current.variants = new_vars

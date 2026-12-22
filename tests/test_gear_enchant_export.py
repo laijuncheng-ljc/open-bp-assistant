@@ -1,15 +1,17 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import tempfile
 import threading
 import unittest
+import urllib.error
 import urllib.request
 from pathlib import Path
 
 from open_bp.evaluator import PersonalizedEvaluator
 from open_bp.knowledge import load_knowledge_pack, verify_pack_integrity
-from open_bp.profile import HeroConfig, make_default_profile
+from open_bp.profile import HeroConfig, UserProfile, make_default_profile
 from open_bp.server import create_server
 from open_bp.state import SLOT_STRIDE
 
@@ -166,9 +168,233 @@ class TestGearEnchantAndExport(unittest.TestCase):
                 self.assertTrue(imp["profile"]["llm_settings"]["has_api_key"])
                 self.assertEqual(ctx.store.load().llm_settings["api_key"], secret_key)
                 self.assertTrue(any("import" in s["id"] for s in imp["snapshots"]))
+
+                # 4. Backend exclusive_group deduplication (dog_boots & acc_boots share accessory_key; enchants share enchant_key)
+                dup_payload = dict(exp)
+                dup_payload["heroes"] = dict(exp["heroes"])
+                dup_payload["heroes"]["37"] = {
+                    "tier": "core",
+                    "star": 6,
+                    "variants": ["enchant_breeze", "enchant_clock", "dog_boots", "acc_boots", "butterfly_range_staff"],
+                    "note": "去重测试",
+                }
+                dup_txt, _ = req("/api/profile/import", "POST", {"data": dup_payload})
+                dup_res = json.loads(dup_txt)
+                self.assertEqual(dup_res["profile"]["heroes"]["37"]["variants"], ["enchant_clock", "acc_boots"])
+
+                prof_from_dict = UserProfile.from_dict(
+                    {"own_box": [37], "heroes": {"37": {"variants": ["dog_boots", "dog_perfume", "enchant_breeze", "enchant_full_moon"]}}},
+                    self.pack,
+                )
+                self.assertEqual(prof_from_dict.heroes["37"].variants, ["dog_perfume", "enchant_full_moon"])
+
+                # 5. Reject invalid/empty import JSON with HTTP 400 without wiping current box!
+                box_before = list(dup_res["profile"]["own_box"])
+                for bad_json in ({}, {"foo": 1}, {"own_box": [], "heroes": {}}):
+                    with self.assertRaises(urllib.error.HTTPError) as ctx_err:
+                        req("/api/profile/import", "POST", {"data": bad_json})
+                    self.assertEqual(ctx_err.exception.code, 400)
+                self.assertEqual(ctx.store.load().own_box, box_before)
             finally:
                 server.shutdown()
                 server.server_close()
+
+    def test_frontend_iconic_dedupe_flush_race_and_preset_autosave_in_node(self) -> None:
+        app_js = Path(__file__).resolve().parents[1] / "web" / "app.js"
+        variants_json = self.pack.pack_dir / "variants.json"
+        presets_json = self.pack.pack_dir / "presets.json"
+        harness = r"""
+const fs = require('fs');
+const vm = require('vm');
+const code = fs.readFileSync(process.argv[1], 'utf8');
+const variantsDoc = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const presetsDoc = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+
+const els = {};
+function makeEl(id) {
+  const el = {
+    id, value: '', textContent: '', hidden: false, open: false, placeholder: '',
+    dataset: {}, style: {}, _html: '', _qsa: {},
+    classList: { toggle() {}, add() {}, remove() {} },
+    setAttribute() {}, addEventListener() {},
+    showModal() { this.open = true; }, close() { this.open = false; }, focus() {},
+    querySelector() { return null; },
+    querySelectorAll(sel) { return this._qsa[sel] || []; },
+  };
+  Object.defineProperty(el, 'innerHTML', {
+    get() { return this._html; },
+    set(val) {
+      this._html = String(val || '');
+      if (id === 'hero-editor') {
+        const btns = [];
+        const re = /data-toggle-vid="([^"]+)"/g;
+        let m;
+        while ((m = re.exec(this._html)) !== null) {
+          btns.push({ dataset: { toggleVid: m[1] } });
+        }
+        this._qsa['button[data-toggle-vid]'] = btns;
+        const combos = [];
+        const cre = /data-combo-idx="(\d+)"/g;
+        while ((m = cre.exec(this._html)) !== null) {
+          combos.push({ dataset: { comboIdx: m[1] } });
+        }
+        this._qsa['button[data-combo-idx]'] = combos;
+      } else if (id === 'cfg-gear-brush-bar') {
+        const btns = [];
+        const re = /data-gear-brush="([^"]+)"/g;
+        let m;
+        while ((m = re.exec(this._html)) !== null) {
+          btns.push({ dataset: { gearBrush: m[1] } });
+        }
+        this._qsa['[data-gear-brush]'] = btns;
+      } else if (id === 'cfg-own-grid') {
+        const tiles = [];
+        const re = /data-box-hid="(\d+)"/g;
+        let m;
+        while ((m = re.exec(this._html)) !== null) {
+          tiles.push({ dataset: { boxHid: m[1] } });
+        }
+        this._qsa['[data-box-hid]'] = tiles;
+      } else if (id === 'preset-list') {
+        const btns = [];
+        const re = /data-preset="([^"]+)"/g;
+        let m;
+        while ((m = re.exec(this._html)) !== null) {
+          btns.push({ dataset: { preset: m[1] } });
+        }
+        this._qsa['.preset-btn'] = btns;
+      }
+    },
+  });
+  return el;
+}
+
+const doc = {
+  getElementById(id) { if (!els[id]) els[id] = makeEl(id); return els[id]; },
+  querySelectorAll() { return []; },
+  addEventListener(ev, fn) { if (ev === 'DOMContentLoaded') fn(); },
+};
+
+const sampleBox0 = [37,99261,99290,99287,99291,99293,99272,99283,99281,99285,99237,99292,99273,99225,99294];
+const sampleBox1 = [99279,99216,99225,99287,99251,99281,99261,99278,99290,99244,99293,99283,99285,99272,99237];
+let serverProfile = {
+  own_box: sampleBox0.slice(),
+  heroes: { '37': { tier: 'playable', star: 6, variants: [], note: '' }, '99261': { tier: 'playable', star: 6, variants: [], note: '' } },
+  preset: 'balanced',
+  must_ban: [],
+  rules_overlay: [],
+  llm_settings: { base_url: 'https://api.openai.com/v1', model: 'gpt-4o-mini', has_api_key: false },
+};
+const calls = [];
+async function fakeFetch(url, opts) {
+  const body = opts && opts.body ? JSON.parse(opts.body) : null;
+  calls.push({ url, body });
+  if (url === '/api/bootstrap') {
+    return {
+      ok: true, status: 200,
+      async json() {
+        return {
+          pack: { pack_id: 'open-bp-pack', version: '1.0' },
+          profile: JSON.parse(JSON.stringify(serverProfile)),
+          vision: { available: true, templates: [] },
+          desktop: { enabled: false, on_top: false },
+          variants: variantsDoc.variants,
+          hero_profiles: variantsDoc.hero_profiles,
+          presets: presetsDoc.presets,
+          catalog: {
+            maps: { '11': '激斗空舰', '13': '环流孤丘' },
+            heroes: Object.fromEntries([...sampleBox0, ...sampleBox1].map((h) => [String(h), 'H' + h])),
+            samples: [{ map: 11, side: 0, boxes: [sampleBox0, sampleBox1], steps: [] }],
+          },
+          rules: Array.from({length: 20}, (_, i) => ({ sequence: i+1, active_side: i%2, target_side: (i+1)%2, action_type: i%3===0?'Ban':'Pick', target_count: 1 })),
+          weight_heroes: sampleBox0,
+          snapshots: [],
+        };
+      },
+    };
+  }
+  if (url === '/api/profile') {
+    serverProfile = JSON.parse(JSON.stringify(body.profile));
+    return { ok: true, status: 200, async json() { return { ok: true, profile: JSON.parse(JSON.stringify(serverProfile)), snapshots: [] }; } };
+  }
+  if (url === '/api/solve') {
+    return { ok: true, status: 200, async json() { return { ok: true, result: { basic: { own: sampleBox0.slice(0,5) }, advanced: { own: sampleBox0.slice(0,5) } } }; } };
+  }
+  if (url === '/api/vision/windows') {
+    return { ok: true, status: 200, async json() { return { windows: [] }; } };
+  }
+  return { ok: true, status: 200, async json() { return { ok: true }; } };
+}
+
+let timerCount = 0;
+const sandbox = {
+  document: doc, fetch: fakeFetch,
+  setTimeout: () => { timerCount += 1; return timerCount; },
+  clearTimeout() {},
+  FileReader: function(){},
+  Math, Number, String, Boolean, Array, Object, Set, Map, JSON, Promise, console,
+};
+vm.runInNewContext(code, sandbox);
+
+(async () => {
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+
+  // Switch to config view (selectedHeroId defaults to 37 古巨拉)
+  await els['tab-view-config'].onclick();
+  const dogVids = els['hero-editor'].querySelectorAll('button[data-toggle-vid]').map((b) => b.dataset.toggleVid);
+  if (!dogVids.includes('dog_boots') || !dogVids.includes('dog_perfume')) throw new Error('Missing dog iconic variants: ' + dogVids);
+  if (dogVids.includes('acc_boots') || dogVids.includes('perfume_utility')) throw new Error('Duplicate generic variants shown on dog: ' + dogVids);
+
+  // Lock acc_boots gear brush & click 古巨拉 -> MUST resolve to dog_boots!
+  calls.length = 0;
+  const accBrush = els['cfg-gear-brush-bar'].querySelectorAll('[data-gear-brush]').find((b) => b.dataset.gearBrush === 'acc_boots');
+  if (!accBrush) throw new Error('Missing acc_boots brush pill');
+  accBrush.onclick();
+  const dogTile = els['cfg-own-grid'].querySelectorAll('[data-box-hid]').find((t) => t.dataset.boxHid === '37');
+  dogTile.onclick();
+
+  // Immediately switch back to BP tab WITHOUT waiting for 320ms debounce -> MUST flush /api/profile BEFORE /api/solve!
+  await els['tab-view-bp'].onclick();
+  const profIdx = calls.findIndex((c) => c.url === '/api/profile');
+  const solveIdx = calls.findIndex((c) => c.url === '/api/solve');
+  if (profIdx < 0 || solveIdx < 0 || profIdx > solveIdx) {
+    throw new Error('Race condition: expected /api/profile before /api/solve, got calls=' + JSON.stringify(calls.map((c) => c.url)));
+  }
+  const savedDogVars = calls[profIdx].body.profile.heroes['37'].variants;
+  if (!savedDogVars.includes('dog_boots') || savedDogVars.includes('acc_boots')) {
+    throw new Error('Expected acc_boots brush on dog to save dog_boots, got ' + JSON.stringify(savedDogVars));
+  }
+
+  // Verify 蝴姆巴巴 (99261) hides duplicate weapon_range_staff & weapon_burst_breaker
+  await els['tab-view-config'].onclick();
+  accBrush.onclick(); // unlock gear brush
+  const bflyTile = els['cfg-own-grid'].querySelectorAll('[data-box-hid]').find((t) => t.dataset.boxHid === '99261');
+  bflyTile.onclick();
+  const bflyVids = els['hero-editor'].querySelectorAll('button[data-toggle-vid]').map((b) => b.dataset.toggleVid);
+  if (!bflyVids.includes('butterfly_range_staff') || !bflyVids.includes('butterfly_burst')) throw new Error('Missing butterfly iconic variants: ' + bflyVids);
+  if (bflyVids.includes('weapon_range_staff') || bflyVids.includes('weapon_burst_breaker')) throw new Error('Duplicate generic weapon pills on butterfly: ' + bflyVids);
+
+  // Verify clicking a preset schedules auto-save and flushes cleanly!
+  calls.length = 0;
+  const presetBtn = els['preset-list'].querySelectorAll('.preset-btn')[1];
+  presetBtn.onclick();
+  await els['tab-view-bp'].onclick();
+  if (!calls.some((c) => c.url === '/api/profile' && c.body.reason === 'set_preset')) {
+    throw new Error('Expected preset click to auto-save!');
+  }
+  console.log('SELF_AUDIT_NODE_OK');
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+        proc = subprocess.run(
+            ["node", "-e", harness, str(app_js), str(variants_json), str(presets_json)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=15,
+        )
+        self.assertEqual(proc.returncode, 0, f"Node self-audit harness failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}")
+        self.assertIn("SELF_AUDIT_NODE_OK", proc.stdout)
 
 
 if __name__ == "__main__":

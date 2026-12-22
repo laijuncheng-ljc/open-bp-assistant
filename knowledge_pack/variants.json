@@ -37,7 +37,7 @@
       "pick_phase_bias": "mid_early",
       "synergy_with_tags": { "wind_enabler": 0.14, "burst": 0.10, "rush": 0.08 },
       "counter_with_tags": { "long_range": 0.08, "healer": 0.05 },
-      "exclusive_group": "dog_accessory",
+      "exclusive_group": "accessory_key",
       "tactical_note": "提升威胁半径与主动先手能力，定位偏中前期抢节奏与强开威慑，牺牲部分阵地消耗与坦度容错。"
     },
     {
@@ -53,7 +53,7 @@
       "pick_phase_bias": "mid_late",
       "synergy_with_tags": { "tank": 0.10, "healer": 0.10, "long_range": 0.08 },
       "counter_with_tags": { "rush": 0.12, "aoe": 0.08 },
-      "exclusive_group": "dog_accessory",
+      "exclusive_group": "accessory_key",
       "tactical_note": "强化阵地消耗与功能反制能力，定位偏中后手应对对手冲阵与持久战，先手突进威慑下降。"
     },
     {
@@ -69,7 +69,7 @@
       "pick_phase_bias": "mid_late",
       "synergy_with_tags": { "burst": 0.22, "single_target": 0.16, "control": 0.08 },
       "counter_with_tags": { "tank": -0.10, "healer": -0.06, "rush": 0.06 },
-      "exclusive_group": "butterfly_weapon",
+      "exclusive_group": "weapon_key",
       "tactical_note": "扩大射程压制半径便于先手拉扯，但斩杀伤害偏低，需要搭配高爆发收割或单点攻坚队友避免刮痧。"
     },
     {
@@ -85,7 +85,7 @@
       "pick_phase_bias": "mid",
       "synergy_with_tags": { "entry_enabler": 0.12, "wind_enabler": 0.10 },
       "counter_with_tags": { "tank": 0.10, "long_range": -0.06 },
-      "exclusive_group": "butterfly_weapon",
+      "exclusive_group": "weapon_key",
       "tactical_note": "保留常规高伤害斩杀能力，破坦与补刀更稳，但安全压制距离短于长手改件。"
     },
     {
