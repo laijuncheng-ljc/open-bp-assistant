@@ -1,0 +1,27 @@
+{
+  "pack_id": "open-bp-pack",
+  "version": "1.0",
+  "schema_version": 1,
+  "files": {
+    "catalog.json": {
+      "sha256": "bd343f62a9356c2fd54422076eddbb64f75c6a3f5de5d54a16fe4009a090a4ee",
+      "bytes": 46058
+    },
+    "variants.json": {
+      "sha256": "c58e99054798426fe15d1d6fc44581e7dcbc55640fb12fbdc4712ecfb2be4fca",
+      "bytes": 13556
+    },
+    "presets.json": {
+      "sha256": "3964fbe26672e03813e4c9bf76421a025c2a57dfd7f882585254ad87a065aba2",
+      "bytes": 2178
+    },
+    "skeletons.json": {
+      "sha256": "3add010f56bb96c7ff7b0f43ac3d64b7fe9100103358aa56cda487350facfba9",
+      "bytes": 2671
+    },
+    "model.dat": {
+      "sha256": "bbd0d9021a237e5b3b3348b2d57b37e9e9012480cbe4994587265be03205120c",
+      "bytes": 58952
+    }
+  }
+}

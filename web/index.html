@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Open BP</title>
+  <link rel="stylesheet" href="/app.css?v=20261222-3">
+</head>
+<body>
+  <!-- Ultra-slim Sidebar Header with Direct View Switch -->
+  <header class="sidebar-top">
+    <div class="nav-tabs" role="tablist">
+      <button type="button" class="nav-tab active" id="tab-view-bp" role="tab" aria-selected="true">实战 BP</button>
+      <button type="button" class="nav-tab" id="tab-view-config" role="tab" aria-selected="false">盒子偏好</button>
+    </div>
+    <div class="top-tools">
+      <button class="btn primary xs" id="btn-oneclick-capture" title="截取游戏窗口并识别当前 BP 状态">📷 截屏</button>
+      <button class="btn ghost xs" id="btn-ontop" hidden title="切换窗口置顶">📌</button>
+      <button class="btn ghost xs" id="btn-open-vision" title="查看截屏标框与补校皮肤">标框</button>
+      <button class="btn ghost xs" id="btn-open-settings" title="模拟校准与可选 AI 设置">⚙</button>
+    </div>
+  </header>
+
+  <!-- VIEW 1: LIVE BP WORKSPACE -->
+  <main class="sidebar-main" id="view-bp">
+    <!-- Compact 1-row controls -->
+    <div class="ctrl-row">
+      <select id="draft-map" aria-label="地图"></select>
+      <select id="draft-side" aria-label="先后手">
+        <option value="0">先手</option>
+        <option value="1">后手</option>
+      </select>
+      <span class="turn-pill" id="turn-banner">第 1 手</span>
+      <div class="ctrl-btns">
+        <button class="btn ghost xs" id="btn-skip-ban" hidden>跳禁</button>
+        <button class="btn ghost xs" id="btn-undo-step" title="撤销一手">↩</button>
+        <button class="btn ghost xs" id="btn-reset-steps" title="重置禁选">↺</button>
+      </div>
+    </div>
+
+    <div class="pending-inline" id="pending-selection" hidden></div>
+
+    <!-- Compact capture feedback (only shown after clicking 截屏) -->
+    <div class="vision-live-bar" id="vision-live-bar" hidden>
+      <span id="vision-live-text"></span>
+      <button class="btn accent-outline xs" id="btn-live-open-preview">标框</button>
+      <button class="btn ghost xs" id="btn-live-hide">×</button>
+    </div>
+
+    <!-- ONLY TWO RECOMMENDATIONS: 基础 & 进阶 -->
+    <section class="advice-stack" id="solve-output" aria-live="polite">
+      <div class="empty-stage">点右上「📷 截屏」或展开下方盒子选禁</div>
+    </section>
+
+    <!-- Collapsible compact manual roster selector (keeps sidebar super clean) -->
+    <details class="manual-drawer" id="manual-drawer" open>
+      <summary>
+        <span>双侧盒子 <small class="hint-inline">右键头像可秒换纠错</small></span>
+        <span class="drawer-actions">
+          <button type="button" class="mini-link" id="btn-toggle-fix" title="开启后左键点头像直接换人纠错">纠错</button>
+          <button type="button" class="mini-link" id="btn-sync-own-box">导我盒</button>
+          <button type="button" class="mini-link" id="btn-load-sample">示例</button>
+        </span>
+      </summary>
+      <div class="roster-stack">
+        <div class="roster-block">
+          <div class="roster-head"><span>先手</span><em id="side0-role">对手</em></div>
+          <div class="roster-grid" id="roster-0"></div>
+        </div>
+        <div class="roster-block">
+          <div class="roster-head"><span>后手</span><em id="side1-role">我方</em></div>
+          <div class="roster-grid" id="roster-1"></div>
+        </div>
+        <div class="timeline" id="draft-timeline" aria-label="20 步进度"></div>
+      </div>
+    </details>
+  </main>
+
+  <!-- VIEW 2: DIRECT 15-HERO BOX & 4-STANDARD PREFERENCE CONFIGURATION -->
+  <section class="sidebar-main" id="view-config" hidden>
+    <!-- Top: My 15-Hero Box & 4 Preference Standards -->
+    <div class="cfg-card">
+      <div class="cfg-head">
+        <div class="cfg-title-row">
+          <strong>我的盒子与偏好</strong>
+          <span class="count-pill" id="cfg-count-badge">0 / 15</span>
+          <small class="save-hint" id="cfg-save-hint">自动保存</small>
+        </div>
+        <div class="cfg-actions">
+          <button type="button" class="mini-link" id="btn-cfg-from-draft" title="把当前对局识别到的我方英雄一键导入">取当前对局</button>
+          <button type="button" class="mini-link" id="btn-cfg-clear" title="清空重选 15 人">清空</button>
+          <button type="button" class="btn primary xs" id="btn-save-profile">保存</button>
+        </div>
+      </div>
+
+      <!-- 4 Preference Standards Brush Bar -->
+      <div class="std-bar" id="cfg-brush-bar" aria-label="四档偏好标准"></div>
+      <div class="std-tip" id="cfg-brush-tip">先点上方四档标准再点盒内头像可连刷标签；也可直接点盒内标签切换</div>
+
+      <!-- 5x3 Direct 15-Hero Avatar Box -->
+      <div class="cfg-box-grid" id="cfg-own-grid"></div>
+    </div>
+
+    <!-- Bottom: Lineup Filter + Search + Avatar Picker Pool -->
+    <div class="cfg-card">
+      <div class="cfg-head">
+        <strong>点选头像进 / 出盒子</strong>
+        <span class="muted" id="cfg-pool-count"></span>
+      </div>
+      <div class="filter-pills" id="cfg-filter-bar"></div>
+      <input type="text" id="cfg-hero-search" class="cfg-search" placeholder="搜索英雄名（如：魔骸 / 缇欧 / 修罗 / 兰黛尔）" autocomplete="off">
+      <div class="cfg-pool-grid" id="cfg-pool-grid"></div>
+    </div>
+
+    <!-- Optional Fold: Lineup Style Preset, Gear Variants & Must-Ban -->
+    <details class="manual-drawer">
+      <summary>
+        <span>更多细调 <small class="hint-inline">阵容倾向 · 质变装备 · 必Ban</small></span>
+      </summary>
+      <div class="stack-sm mt-xs">
+        <div class="sub-box">
+          <h3>阵容风格倾向</h3>
+          <div id="preset-list" class="preset-grid"></div>
+        </div>
+        <div class="sub-box">
+          <h3>盒内英雄 · 星级与质变装备（点上方盒内头像切换对象）</h3>
+          <div id="hero-editor" class="muted">点击上方盒内任意英雄可细调星级与穿鞋/香水/异材/天女头。</div>
+        </div>
+        <div class="sub-box">
+          <div class="card-head">
+            <h3>对手必 Ban 红线 & 规则</h3>
+            <span class="chip" id="rule-count">0 条</span>
+          </div>
+          <div class="inline-form">
+            <select id="must-ban-select" style="flex:1"></select>
+            <button class="btn secondary xs" id="btn-add-must-ban">加必 Ban</button>
+          </div>
+          <div id="must-ban-tags" class="tag-list"></div>
+          <div id="overlay-rules-list" class="rules-list"></div>
+        </div>
+        <div class="sub-box">
+          <h3>配置快照回滚</h3>
+          <div class="inline-form">
+            <select id="snapshot-select" style="flex:1"></select>
+            <button class="btn secondary xs" id="btn-rollback">回滚</button>
+          </div>
+        </div>
+      </div>
+    </details>
+  </section>
+
+  <!-- DIALOG 2: VISION CAPTURE & SKIN CALIBRATION -->
+  <dialog id="vision-dialog" class="hud-dialog">
+    <div class="dialog-head">
+      <div>
+        <strong>截屏标框 & 皮肤补校</strong>
+        <small id="vision-status">视觉检查中...</small>
+      </div>
+      <button type="button" class="icon-close" data-close="vision-dialog" aria-label="关闭">×</button>
+    </div>
+    <div class="dialog-body stack-sm">
+      <div class="inline-form wrap">
+        <select id="vision-window-select" style="flex:1;min-width:140px"></select>
+        <button class="btn secondary xs" id="btn-vision-refresh-win">刷新</button>
+        <button class="btn primary xs" id="btn-vision-grab-win">截屏识别</button>
+      </div>
+      <div class="inline-form wrap">
+        <label class="mini-label">侧 <select id="cal-side"><option value="0">左0</option><option value="1">右1</option></select></label>
+        <label class="mini-label">格 <input type="number" id="cal-slot" min="0" max="14" value="0" style="width:46px"></label>
+        <select id="cal-hero" style="flex:1;min-width:100px"></select>
+        <button class="btn secondary xs" id="btn-vision-cal">存模板</button>
+      </div>
+      <div id="vision-result" class="muted">纯视觉识别模块，点击截屏自动对齐双方盒子。</div>
+      <img id="vision-preview" alt="" class="preview-img" hidden>
+      <details class="compact-fold">
+        <summary>上传本地截图 / 截全屏</summary>
+        <div class="inline-form wrap mt-xs">
+          <button class="btn secondary xs" id="btn-vision-grab">截全屏</button>
+          <input type="file" id="vision-file" accept="image/*" style="max-width:170px">
+          <button class="btn secondary xs" id="btn-vision-run">识别</button>
+        </div>
+      </details>
+    </div>
+  </dialog>
+
+  <!-- DIALOG 3: 3-DRILL CALIBRATION, OPTIONAL BYOK AI & COMPLIANCE -->
+  <dialog id="settings-dialog" class="hud-dialog">
+    <div class="dialog-head">
+      <div>
+        <strong>模拟校准 · 可选 AI</strong>
+        <small><span class="dot" id="mode-dot"></span><span id="mode-pill">纯本地</span> · <span id="pack-badge">S27</span></small>
+      </div>
+      <button type="button" class="icon-close" data-close="settings-dialog" aria-label="关闭">×</button>
+    </div>
+    <div class="dialog-body stack-sm">
+      <div class="sub-box">
+        <div class="card-head">
+          <h3>3 题模拟 BP 校准（纯本地）</h3>
+          <button class="btn primary xs" id="btn-load-drills">生成考题</button>
+        </div>
+        <div id="drills-list" class="stack-sm"></div>
+      </div>
+      <div class="sub-box">
+        <h3>可选 BYOK 大模型（OpenAI 兼容）</h3>
+        <div class="form-col">
+          <input type="text" id="llm-url" placeholder="Base URL: https://api.openai.com/v1">
+          <input type="text" id="llm-model" placeholder="Model: gpt-4o-mini">
+          <input type="password" id="llm-key" placeholder="API Key（留空即纯本地）">
+          <div class="actions">
+            <button class="btn primary xs" id="btn-save-llm">保存</button>
+            <button class="btn secondary xs" id="btn-clear-llm">退回纯本地</button>
+          </div>
+          <p class="muted">留空即全程本地运行；启用外部 API 并点击校准按钮时，会将当前盒子配置（英雄名/编号、星级、偏好分档、配装、必禁名单与输入备注）发往所填接口，不上传截图。</p>
+        </div>
+      </div>
+      <div class="sub-box">
+        <h3>说人话改规则（需配置 Key）</h3>
+        <textarea id="llm-feedback" rows="2" placeholder="例：古巨拉带香水了，3星假核别推我选"></textarea>
+        <div class="actions mt-xs">
+          <button class="btn secondary xs" id="btn-llm-compile">生成补丁</button>
+          <button class="btn secondary xs" id="btn-llm-checkup">盒体检</button>
+        </div>
+        <div id="compile-preview" class="mt-xs"></div>
+        <div id="checkup-output" class="mt-xs muted"></div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- DIALOG 4: 1-SECOND HERO CORRECTION & AUTO SKIN LEARNING -->
+  <dialog id="fix-dialog" class="hud-dialog">
+    <div class="dialog-head">
+      <div>
+        <strong id="fix-title">纠错槽位</strong>
+        <small>点选真实英雄即替换，有截屏时自动存为本机皮肤模板</small>
+      </div>
+      <button type="button" class="icon-close" data-close="fix-dialog" aria-label="关闭">×</button>
+    </div>
+    <div class="dialog-body stack-sm">
+      <input type="text" id="fix-search" placeholder="输入英雄名筛选（如：蝴蝶 / 冰渊 / 兰）" autocomplete="off">
+      <div class="fix-hero-grid" id="fix-hero-grid"></div>
+    </div>
+  </dialog>
+
+  <div id="toast" class="toast" role="status"></div>
+  <script src="/app.js?v=20261222-3"></script>
+</body>
+</html>

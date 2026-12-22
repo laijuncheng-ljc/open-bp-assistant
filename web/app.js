@@ -1,0 +1,1262 @@
+/* Open BP Assistant - Slim Vertical Sidebar HUD (Only 基础 & 进阶) */
+(() => {
+  const $ = (id) => document.getElementById(id);
+
+  let boot = null;
+  let profile = null;
+  let selectedHeroId = null;
+  let draftState = null;
+  let pendingTargets = [];
+  let lastVisionImageB64 = null;
+  let lastEffectiveLayout = null;
+  let detectedWindows = [];
+  let templateSet = new Set();
+  let fixMode = false;
+  let fixTarget = null;
+  let activeView = 'bp';
+  let activeBrushTier = null; // null = click cycles tag; or 'core' | 'playable' | 'fallback' | 'pure_bait'
+  let activePoolFilter = 'hot';
+  let autoSaveTimer = null;
+  const capturedSideCache = { 0: { ids: null, hits: 0 }, 1: { ids: null, hits: 0 } };
+
+  const TIERS = [
+    { key: 'core', title: '偏好', short: '偏好', hint: '想用·优先选', cycleNext: 'playable' },
+    { key: 'playable', title: '正常', short: '正常', hint: '标准参选', cycleNext: 'core' },
+    { key: 'fallback', title: '低练度', short: '低练度', hint: '少选·仅兜底', cycleNext: 'pure_bait' },
+    { key: 'pure_bait', title: '绝不用(Ban)', short: '绝不用', hint: '骗Ban·绝不选', cycleNext: 'playable' },
+  ];
+  const TIER_ORDER = ['playable', 'core', 'fallback', 'pure_bait'];
+  const LINEUP_FILTERS = [
+    { key: 'hot', label: '巅峰热门', tags: null },
+    { key: 'all', label: '全部英雄', tags: null },
+    { key: 'rush', label: '强开莽阵', tags: ['rush', 'entry_enabler'] },
+    { key: 'wind', label: '天女提速', tags: ['wind_enabler', 'wind_carrier'] },
+    { key: 'poke', label: '长手拉扯', tags: ['long_range', 'aoe'] },
+    { key: 'turtle', label: '阵地防反', tags: ['tank', 'healer', 'dispel', 'attrition'] },
+    { key: 'burst', label: '高爆收割', tags: ['burst', 'single_target'] },
+    { key: 'control', label: '控制干扰', tags: ['control'] },
+    { key: 'selected', label: '已进我盒', tags: null },
+  ];
+
+  const PALETTE = ['#2b7a78', '#3a6ea5', '#7c5295', '#b56576', '#4d8b55', '#c07a38', '#4a6fa5', '#9c4a5a'];
+
+  function esc(s) {
+    return String(s ?? '').replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+  }
+
+  function toast(msg) {
+    const el = $('toast');
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(toast._t);
+    toast._t = setTimeout(() => el.classList.remove('show'), 2200);
+  }
+
+  async function api(url, method = 'GET', body = null) {
+    const opts = { method, headers: {} };
+    if (body !== null) {
+      opts.headers['Content-Type'] = 'application/json';
+      opts.body = JSON.stringify(body);
+    }
+    const res = await fetch(url, opts);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    return data;
+  }
+
+  function heroName(hid) {
+    const n = Number(hid);
+    if (n >= 920000) return '已禁用';
+    if (n >= 900000) return '待校皮肤';
+    return (boot.catalog.heroes && boot.catalog.heroes[String(hid)]) || `#${hid}`;
+  }
+
+  function heroConfig(hid) {
+    const key = String(hid);
+    if (!profile.heroes) profile.heroes = {};
+    if (!profile.heroes[key]) {
+      profile.heroes[key] = { tier: 'playable', star: 6, variants: [], note: '' };
+    }
+    return profile.heroes[key];
+  }
+
+  function heroBadgeSvg(hid) {
+    const name = heroName(hid);
+    const bg = PALETTE[Math.abs(Number(hid) * 31) % PALETTE.length];
+    return `<svg class="badge-svg" viewBox="0 0 40 40" aria-hidden="true">
+      <rect width="40" height="40" rx="20" fill="${bg}"/>
+      <text x="20" y="24" text-anchor="middle" fill="#fff" font-size="13" font-weight="700" font-family="Microsoft YaHei,sans-serif">${esc(name.slice(0, 2))}</text>
+    </svg>`;
+  }
+
+  function heroAvatarHtml(hid) {
+    if (templateSet.has(Number(hid))) {
+      return `<img src="/api/vision/template/${Number(hid)}.png?t=${templateSet.size}" alt="${esc(heroName(hid))}">`;
+    }
+    return heroBadgeSvg(hid);
+  }
+
+  function renderTopStatus() {
+    $('pack-badge').textContent = boot.pack.version || 'S27';
+    const llm = profile.llm_settings || {};
+    const enabled = Boolean(llm.has_api_key || (llm.base_url || '').includes('11434'));
+    $('mode-pill').textContent = enabled ? `AI: ${llm.model}` : '纯本地';
+    $('mode-dot').classList.toggle('llm-on', enabled);
+  }
+
+  function currentRule() {
+    return boot.rules[draftState.steps.length] || null;
+  }
+
+  function usedHeroSet(side) {
+    const picked = new Set();
+    const banned = new Set();
+    draftState.steps.forEach((ids, idx) => {
+      const r = boot.rules[idx];
+      if (r.target_side !== side) return;
+      ids.forEach((h) => (r.action_type === 'Pick' ? picked : banned).add(h));
+    });
+    return { picked, banned };
+  }
+
+  function renderDraft() {
+    $('draft-map').value = String(draftState.map);
+    $('draft-side').value = String(draftState.side);
+    $('side0-role').textContent = draftState.side === 0 ? '我方' : '对手';
+    $('side1-role').textContent = draftState.side === 1 ? '我方' : '对手';
+
+    const r = currentRule();
+    const banner = $('turn-banner');
+    if (r) {
+      const ownTurn = r.active_side === draftState.side;
+      const who = ownTurn ? '我方' : '对手';
+      const act = r.action_type === 'Pick' ? '选' : (r.target_count === 2 ? '双禁' : '禁');
+      banner.textContent = `第${r.sequence}手 · ${who}${act}${r.target_count}`;
+      banner.classList.toggle('enemy-turn', !ownTurn);
+      $('btn-skip-ban').hidden = r.action_type !== 'Ban';
+    } else {
+      banner.textContent = '已完成';
+      banner.classList.remove('enemy-turn');
+      $('btn-skip-ban').hidden = true;
+    }
+
+    const pendEl = $('pending-selection');
+    if (pendingTargets.length) {
+      pendEl.textContent = `已点 ${pendingTargets.map(heroName).join('、')}（再点 1 人）`;
+      pendEl.hidden = false;
+    } else {
+      pendEl.hidden = true;
+    }
+
+    [0, 1].forEach((s) => {
+      const { picked, banned } = usedHeroSet(s);
+      const isTarget = r && r.target_side === s;
+      const box = draftState.boxes[s] || [];
+      $(`roster-${s}`).innerHTML = box.map((hid, slotIdx) => {
+        const cls = picked.has(hid) ? ' picked' : (banned.has(hid) ? ' banned' : '');
+        const pend = isTarget && pendingTargets.includes(hid) ? ' selected' : '';
+        const isOwnSide = s === draftState.side && hid < 900000;
+        const ownTier = isOwnSide ? heroConfig(hid).tier : 'playable';
+        const tierCls = ownTier === 'pure_bait' ? ' bait-flag' : (ownTier === 'core' ? ' pref-flag' : (ownTier === 'fallback' ? ' low-flag' : ''));
+        const tierMini = ownTier === 'core'
+          ? '<span class="tile-tier-mini core">偏好</span>'
+          : (ownTier === 'fallback'
+            ? '<span class="tile-tier-mini fallback">低练</span>'
+            : (ownTier === 'pure_bait' ? '<span class="tile-tier-mini pure_bait">绝不用</span>' : ''));
+        return `<div class="hero-tile${cls}${pend}${tierCls}" data-side="${s}" data-slot="${slotIdx}" data-hid="${hid}" title="${esc(heroName(hid))}（右键秒换纠错）">
+          <div class="tile-face">${heroAvatarHtml(hid)}</div>
+          <span class="tile-name">${esc(heroName(hid))}</span>
+          ${tierMini}
+        </div>`;
+      }).join('');
+      $(`roster-${s}`).querySelectorAll('.hero-tile').forEach((el) => {
+        const sideNum = Number(el.dataset.side);
+        const slotNum = Number(el.dataset.slot);
+        const hidNum = Number(el.dataset.hid);
+        el.onclick = () => {
+          if (fixMode || hidNum >= 900000) {
+            openFixDialog(sideNum, slotNum);
+          } else {
+            onClickDraftHero(sideNum, hidNum);
+          }
+        };
+        el.oncontextmenu = (ev) => {
+          ev.preventDefault();
+          openFixDialog(sideNum, slotNum);
+        };
+      });
+    });
+
+    $('draft-timeline').innerHTML = boot.rules.map((rule, idx) => {
+      const done = draftState.steps[idx];
+      const cls = `tstep ${rule.action_type.toLowerCase()} ${idx === draftState.steps.length ? 'current' : ''} ${done ? 'done' : ''}`;
+      const who = rule.active_side === draftState.side ? '我' : '敌';
+      const shortTxt = done ? (done.length ? done.map((h) => heroName(h).slice(0, 2)).join('/') : '跳') : `${who}${rule.action_type === 'Pick' ? '选' : '禁'}`;
+      return `<div class="${cls}" title="#${rule.sequence} ${done ? done.map(heroName).join('、') : shortTxt}">${esc(shortTxt)}</div>`;
+    }).join('');
+  }
+
+  function onClickDraftHero(side, hid) {
+    const r = currentRule();
+    if (!r || r.target_side !== side) {
+      toast('当前步骤目标在另一侧');
+      return;
+    }
+    const { picked, banned } = usedHeroSet(side);
+    if (picked.has(hid) || banned.has(hid)) return;
+    if (pendingTargets.includes(hid)) {
+      pendingTargets = pendingTargets.filter((x) => x !== hid);
+    } else {
+      pendingTargets.push(hid);
+    }
+    if (pendingTargets.length === r.target_count) {
+      draftState.steps.push(pendingTargets.slice());
+      pendingTargets = [];
+      renderDraft();
+      runSolve();
+      return;
+    }
+    renderDraft();
+  }
+
+  function bpHeroTile(hid, locked) {
+    const name = heroName(hid);
+    return `<span class="draft-hero" title="${esc(name)}${locked ? '（已选）' : ''}">
+      <span class="draft-face">${heroAvatarHtml(hid)}${locked ? '<span class="draft-lock">✓</span>' : ''}</span>
+      <span class="draft-name">${esc(name)}</span>
+    </span>`;
+  }
+
+  function openFixDialog(side, slotIdx) {
+    fixTarget = { side: Number(side), slot: Number(slotIdx) };
+    const curHid = (draftState.boxes[fixTarget.side] || [])[fixTarget.slot];
+    $('fix-title').textContent = `纠错：${fixTarget.side === 0 ? '先手' : '后手'} 第 ${fixTarget.slot + 1} 格（当前：${heroName(curHid)}）`;
+    $('fix-search').value = '';
+    renderFixHeroGrid('');
+    if (!$('fix-dialog').open) $('fix-dialog').showModal();
+    setTimeout(() => $('fix-search').focus(), 20);
+  }
+
+  function renderFixHeroGrid(query) {
+    const q = (query || '').trim().toLowerCase();
+    const usedInSide = new Set((draftState.boxes[fixTarget ? fixTarget.side : 0] || []).map(Number));
+    const weightSet = new Set((boot.weight_heroes || []).map(Number));
+    const allIds = Object.keys(boot.catalog.heroes || {}).map(Number);
+    // Prioritize S27 common heroes first, then alphabetical/ID order.
+    allIds.sort((a, b) => (weightSet.has(b) - weightSet.has(a)) || (a - b));
+    const filtered = allIds.filter((hid) => {
+      if (usedInSide.has(hid)) return false;
+      if (!q) return true;
+      return heroName(hid).toLowerCase().includes(q) || String(hid).includes(q);
+    });
+    const grid = $('fix-hero-grid');
+    grid.innerHTML = filtered.slice(0, 90).map((hid) => `
+      <div class="hero-tile" data-pick-hid="${hid}" title="${esc(heroName(hid))}">
+        <div class="tile-face">${heroAvatarHtml(hid)}</div>
+        <span class="tile-name">${esc(heroName(hid))}</span>
+      </div>
+    `).join('') || '<div class="muted" style="grid-column:1/-1">无匹配英雄</div>';
+    grid.querySelectorAll('[data-pick-hid]').forEach((el) => {
+      el.onclick = () => applyHeroFix(Number(el.dataset.pickHid));
+    });
+  }
+
+  async function applyHeroFix(newHid) {
+    if (!fixTarget || !newHid) return;
+    const { side, slot } = fixTarget;
+    const oldHid = draftState.boxes[side][slot];
+    draftState.boxes[side][slot] = newHid;
+    if (capturedSideCache[side] && capturedSideCache[side].ids) {
+      capturedSideCache[side].ids[slot] = newHid;
+    }
+    // Also update any existing ban/pick step referencing oldHid on that side.
+    draftState.steps.forEach((arr, idx) => {
+      if (boot.rules[idx] && boot.rules[idx].target_side === side) {
+        for (let i = 0; i < arr.length; i += 1) {
+          if (arr[i] === oldHid) arr[i] = newHid;
+        }
+      }
+    });
+    $('fix-dialog').close();
+    renderDraft();
+    runSolve();
+
+    if (lastVisionImageB64) {
+      try {
+        const cal = await api('/api/vision/calibrate', 'POST', {
+          image_base64: lastVisionImageB64,
+          side,
+          slot,
+          hero_id: newHid,
+        });
+        if (cal.ok) {
+          templateSet = new Set((cal.templates || []).map(Number));
+          $('vision-status').textContent = `本机模板 ${cal.templates.length} 个`;
+          toast(`已换为 ${heroName(newHid)}（皮肤已自动记住）`);
+          return;
+        }
+      } catch {
+        // Ignore background skin-save failure; board fix already succeeded.
+      }
+    }
+    toast(`已换为 ${heroName(newHid)}`);
+  }
+
+  function renderStrip(modeKey, label, subLabel, item, ownPicked) {
+    const banMove = item && item.own_ban;
+    const pickMove = item && item.own_pick;
+    const nowAct = item && item.current_own_action;
+
+    const renderPills = (move, emptyText) => {
+      const hs = (move && move.heroes) || [];
+      if (!hs.length) return `<span class="muted">${esc(emptyText)}</span>`;
+      return hs.map((hid) =>
+        `<span class="move-pill"><span class="face">${heroAvatarHtml(hid)}</span><strong>${esc(heroName(hid))}</strong></span>`
+      ).join('');
+    };
+
+    const banLabel = nowAct === 'Ban' ? '本手禁' : '建议禁';
+    const pickLabel = nowAct === 'Pick' ? '本手选' : '建议选';
+    const actionsHtml = (item && item.complete)
+      ? `<div class="action-row is-now-pick"><span class="act-badge pick">完成</span><span class="muted">双方 5 人已选齐</span></div>`
+      : `<div class="action-pair">
+          <div class="action-row ${nowAct === 'Ban' ? 'is-now-ban' : ''}">
+            <span class="act-badge ban">${esc(banLabel)}</span>
+            <div class="move-heroes">${renderPills(banMove, '无需再禁')}</div>
+          </div>
+          <div class="action-row ${nowAct === 'Pick' ? 'is-now-pick' : ''}">
+            <span class="act-badge pick">${esc(pickLabel)}</span>
+            <div class="move-heroes">${renderPills(pickMove, '已选齐')}</div>
+          </div>
+        </div>`;
+
+    const ownHtml = ((item && item.own) || []).map((hid) => bpHeroTile(hid, ownPicked.has(hid))).join('');
+    return `<article class="advice-strip ${modeKey === 'advanced' ? 'is-advanced' : 'is-basic'}">
+      <div class="advice-top">
+        <span class="mode-tag">${esc(label)}</span>
+        <span class="mode-sub">${esc(subLabel)}</span>
+      </div>
+      ${actionsHtml}
+      <div class="lineup-five">${ownHtml}</div>
+    </article>`;
+  }
+
+  function renderSolveResult(res) {
+    const out = $('solve-output');
+    const ownPicked = usedHeroSet(draftState.side).picked;
+    const basic = res.basic || (res.scenarios && res.scenarios[0]) || {};
+    const advanced = res.advanced || (res.scenarios && (res.scenarios[1] || res.scenarios[0])) || {};
+    out.innerHTML =
+      renderStrip('basic', '基础', '操作简单 · 公式化', basic, ownPicked) +
+      renderStrip('advanced', '进阶', '操作要求高 · 上限向', advanced, ownPicked);
+  }
+
+  async function runSolve() {
+    $('solve-output').innerHTML = '<div class="empty-stage">推演中...</div>';
+    try {
+      const res = await api('/api/solve', 'POST', { state: draftState });
+      renderSolveResult(res.result);
+    } catch (err) {
+      $('solve-output').innerHTML = `<div class="alert-box warn">${esc(err.message)}</div>`;
+    }
+  }
+
+  // ---- Direct View Switch & 15-Hero / 4-Standard Configuration Workspace ----
+  function switchView(view) {
+    activeView = view === 'config' ? 'config' : 'bp';
+    $('view-bp').hidden = activeView !== 'bp';
+    $('view-config').hidden = activeView !== 'config';
+    $('tab-view-bp').classList.toggle('active', activeView === 'bp');
+    $('tab-view-bp').setAttribute('aria-selected', String(activeView === 'bp'));
+    $('tab-view-config').classList.toggle('active', activeView === 'config');
+    $('tab-view-config').setAttribute('aria-selected', String(activeView === 'config'));
+    if (activeView === 'config') {
+      renderConfigWorkspace();
+    } else {
+      renderDraft();
+      runSolve();
+    }
+  }
+
+  function tierMeta(tierKey) {
+    return TIERS.find((t) => t.key === tierKey) || TIERS[1];
+  }
+
+  function scheduleAutoSave(reason = 'auto_box') {
+    const hint = $('cfg-save-hint');
+    if (hint) hint.textContent = '保存中...';
+    clearTimeout(autoSaveTimer);
+    autoSaveTimer = setTimeout(async () => {
+      try {
+        const res = await api('/api/profile', 'POST', { profile, reason });
+        profile = res.profile;
+        boot.snapshots = res.snapshots;
+        if (hint) hint.textContent = '已自动保存';
+        renderTopStatus();
+      } catch {
+        if (hint) hint.textContent = '点右侧保存';
+      }
+    }, 320);
+  }
+
+  function renderBrushBar() {
+    const bar = $('cfg-brush-bar');
+    if (!bar) return;
+    bar.innerHTML = TIERS.map((t, idx) => `
+      <button type="button" class="std-btn t-${t.key}${activeBrushTier === t.key ? ' active' : ''}" data-brush="${t.key}">
+        <span>${idx + 1}. ${esc(t.short)}</span>
+        <small>${esc(t.hint)}</small>
+      </button>
+    `).join('');
+    bar.querySelectorAll('[data-brush]').forEach((btn) => {
+      btn.onclick = () => {
+        const k = btn.dataset.brush;
+        activeBrushTier = activeBrushTier === k ? null : k;
+        renderBrushBar();
+        const tip = $('cfg-brush-tip');
+        if (tip) {
+          tip.textContent = activeBrushTier
+            ? `已锁定「${tierMeta(activeBrushTier).title}」画笔：点下方盒内头像即可一键设为该标签（再点取消锁定）`
+            : '点上方四档标准可锁定连刷标签；也可直接点击盒内头像切换标签';
+        }
+      };
+    });
+  }
+
+  function renderOwnBoxGrid() {
+    const grid = $('cfg-own-grid');
+    if (!grid) return;
+    const own = (profile.own_box || []).map(Number).filter((x) => x > 0 && x < 900000).slice(0, 15);
+    profile.own_box = own;
+    const badge = $('cfg-count-badge');
+    if (badge) {
+      badge.textContent = `${own.length} / 15`;
+      badge.classList.toggle('full', own.length === 15);
+    }
+
+    const cells = [];
+    for (let i = 0; i < 15; i += 1) {
+      const hid = own[i];
+      if (hid) {
+        const cfg = heroConfig(hid);
+        const tm = tierMeta(cfg.tier);
+        cells.push(`
+          <div class="cfg-slot tier-${cfg.tier}${selectedHeroId === hid ? ' selected-focus' : ''}" data-box-hid="${hid}" title="点击切换四档标签（偏好 / 正常 / 低练度 / 绝不用）">
+            <button type="button" class="slot-del" data-del-hid="${hid}" title="从盒子移出">×</button>
+            <div class="slot-face">${heroAvatarHtml(hid)}</div>
+            <span class="slot-name">${esc(heroName(hid))}</span>
+            <span class="slot-tag ${cfg.tier}">${esc(tm.short)}</span>
+          </div>
+        `);
+      } else {
+        cells.push(`<div class="cfg-slot empty" data-empty-slot="${i}">+ 空位 ${i + 1}</div>`);
+      }
+    }
+    grid.innerHTML = cells.join('');
+
+    grid.querySelectorAll('[data-del-hid]').forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const hid = Number(btn.dataset.delHid);
+        profile.own_box = profile.own_box.filter((x) => Number(x) !== hid);
+        if (selectedHeroId === hid) selectedHeroId = profile.own_box[0] || null;
+        renderOwnBoxGrid();
+        renderPoolGrid();
+        renderHeroEditor();
+        scheduleAutoSave('remove_hero');
+      };
+    });
+
+    grid.querySelectorAll('[data-box-hid]').forEach((el) => {
+      el.onclick = () => {
+        const hid = Number(el.dataset.boxHid);
+        selectedHeroId = hid;
+        const cfg = heroConfig(hid);
+        if (activeBrushTier) {
+          cfg.tier = activeBrushTier;
+        } else {
+          const curIdx = TIER_ORDER.indexOf(cfg.tier);
+          cfg.tier = TIER_ORDER[(curIdx + 1) % TIER_ORDER.length];
+        }
+        if (cfg.tier === 'fallback' && cfg.star > 4) cfg.star = 4;
+        if (cfg.tier === 'pure_bait' && cfg.star > 4) cfg.star = 3;
+        renderOwnBoxGrid();
+        renderPoolGrid();
+        renderHeroEditor();
+        scheduleAutoSave('set_tier');
+      };
+    });
+
+    grid.querySelectorAll('[data-empty-slot]').forEach((el) => {
+      el.onclick = () => {
+        const inp = $('cfg-hero-search');
+        if (inp) inp.focus();
+      };
+    });
+  }
+
+  function renderFilterBar() {
+    const bar = $('cfg-filter-bar');
+    if (!bar) return;
+    bar.innerHTML = LINEUP_FILTERS.map((f) => {
+      const label = f.key === 'selected'
+        ? `已进我盒 (${(profile.own_box || []).length})`
+        : (f.key === 'all' ? `全部 (${Object.keys(boot.catalog.heroes || {}).length})` : f.label);
+      return `<button type="button" class="filter-pill${activePoolFilter === f.key ? ' active' : ''}" data-f="${f.key}">${esc(label)}</button>`;
+    }).join('');
+    bar.querySelectorAll('[data-f]').forEach((btn) => {
+      btn.onclick = () => {
+        activePoolFilter = btn.dataset.f;
+        renderFilterBar();
+        renderPoolGrid();
+      };
+    });
+  }
+
+  function heroMatchesFilter(hid, filterKey) {
+    if (filterKey === 'all') return true;
+    if (filterKey === 'selected') return (profile.own_box || []).map(Number).includes(hid);
+    const ladder = new Set((boot.ladder_heroes || boot.weight_heroes || []).map(Number));
+    if (filterKey === 'hot') return ladder.has(hid);
+    const fObj = LINEUP_FILTERS.find((x) => x.key === filterKey);
+    if (!fObj || !fObj.tags) return true;
+    const hProf = (boot.hero_profiles && boot.hero_profiles[String(hid)]) || {};
+    const hTags = new Set(hProf.tags || []);
+    return fObj.tags.some((t) => hTags.has(t));
+  }
+
+  function renderPoolGrid() {
+    const grid = $('cfg-pool-grid');
+    if (!grid) return;
+    const q = (($('cfg-hero-search') && $('cfg-hero-search').value) || '').trim().toLowerCase();
+    const ownSet = new Set((profile.own_box || []).map(Number));
+    const ladderOrder = (boot.ladder_heroes || boot.weight_heroes || []).map(Number);
+    const rankMap = new Map(ladderOrder.map((h, i) => [h, i]));
+    const allIds = Object.keys(boot.catalog.heroes || {}).map(Number);
+    allIds.sort((a, b) => {
+      const ra = rankMap.has(a) ? rankMap.get(a) : 9999;
+      const rb = rankMap.has(b) ? rankMap.get(b) : 9999;
+      if (ra !== rb) return ra - rb;
+      return a - b;
+    });
+
+    const filtered = allIds.filter((hid) => {
+      if (q) {
+        return heroName(hid).toLowerCase().includes(q) || String(hid).includes(q);
+      }
+      return heroMatchesFilter(hid, activePoolFilter);
+    });
+
+    const cntEl = $('cfg-pool-count');
+    if (cntEl) cntEl.textContent = `共 ${filtered.length} 人`;
+    renderFilterBar();
+
+    grid.innerHTML = filtered.map((hid) => {
+      const inBox = ownSet.has(hid);
+      const cfg = heroConfig(hid);
+      const tm = tierMeta(cfg.tier);
+      return `
+        <div class="pool-tile${inBox ? ' in-box' : ''}" data-pool-hid="${hid}" title="${esc(heroName(hid))}（点击${inBox ? '移出或改标签' : '加入我的盒子'}）">
+          ${inBox ? '<span class="pool-check">✓</span>' : ''}
+          <div class="tile-face">${heroAvatarHtml(hid)}</div>
+          <span class="tile-name">${esc(heroName(hid))}</span>
+          ${inBox ? `<span class="slot-tag ${cfg.tier}">${esc(tm.short)}</span>` : ''}
+        </div>
+      `;
+    }).join('') || '<div class="muted" style="grid-column:1/-1;padding:10px 0;text-align:center">未找到匹配英雄</div>';
+
+    grid.querySelectorAll('[data-pool-hid]').forEach((el) => {
+      el.onclick = () => {
+        const hid = Number(el.dataset.poolHid);
+        const inBox = (profile.own_box || []).map(Number).includes(hid);
+        if (inBox) {
+          if (activeBrushTier && heroConfig(hid).tier !== activeBrushTier) {
+            heroConfig(hid).tier = activeBrushTier;
+            selectedHeroId = hid;
+          } else {
+            profile.own_box = profile.own_box.filter((x) => Number(x) !== hid);
+            if (selectedHeroId === hid) selectedHeroId = profile.own_box[0] || null;
+          }
+        } else {
+          if ((profile.own_box || []).length >= 15) {
+            toast('盒子已满 15 人，请先点上方头像右上角 × 移出 1 人');
+            return;
+          }
+          profile.own_box.push(hid);
+          const cfg = heroConfig(hid);
+          if (activeBrushTier) cfg.tier = activeBrushTier;
+          selectedHeroId = hid;
+        }
+        renderOwnBoxGrid();
+        renderPoolGrid();
+        renderHeroEditor();
+        scheduleAutoSave('toggle_pool_hero');
+      };
+    });
+  }
+
+  function renderTierBoard() {
+    renderOwnBoxGrid();
+    renderPoolGrid();
+  }
+
+  function renderConfigWorkspace() {
+    renderBrushBar();
+    renderOwnBoxGrid();
+    renderFilterBar();
+    renderPoolGrid();
+    renderHeroEditor();
+    renderPresetsAndRules();
+  }
+
+  function renderHeroEditor() {
+    const box = $('hero-editor');
+    if (!selectedHeroId) {
+      box.textContent = '点击上方任意英雄调整星级与质变装备。';
+      return;
+    }
+    const hid = selectedHeroId;
+    const cfg = heroConfig(hid);
+    const variants = (boot.variants || []).filter(
+      (v) => v.universal || (v.applies_to_heroes || []).map(Number).includes(hid)
+    );
+    const tierOptions = TIERS.map((t) => `<option value="${t.key}" ${cfg.tier === t.key ? 'selected' : ''}>${t.title}</option>`).join('');
+    const starOptions = [6, 5, 4, 3].map((s) => `<option value="${s}" ${cfg.star === s ? 'selected' : ''}>${s}★</option>`).join('');
+
+    box.innerHTML = `
+      <div class="inline-form wrap">
+        <div class="mini-face">${heroAvatarHtml(hid)}</div>
+        <strong>${esc(heroName(hid))}</strong>
+        <select id="ed-tier">${tierOptions}</select>
+        <select id="ed-star">${starOptions}</select>
+        <input type="text" id="ed-note" value="${esc(cfg.note || '')}" placeholder="备注" style="flex:1;min-width:80px">
+      </div>
+      ${variants.map((v) => `
+        <label class="variant-check">
+          <input type="checkbox" data-vid="${esc(v.variant_id)}" data-group="${esc(v.exclusive_group || '')}" ${(cfg.variants || []).includes(v.variant_id) ? 'checked' : ''}>
+          <span><strong>${esc(v.label)}</strong></span>
+        </label>`).join('')}
+    `;
+    $('ed-tier').onchange = (e) => { cfg.tier = e.target.value; renderTierBoard(); };
+    $('ed-star').onchange = (e) => { cfg.star = Number(e.target.value); renderTierBoard(); };
+    $('ed-note').oninput = (e) => { cfg.note = e.target.value; };
+    box.querySelectorAll('input[data-vid]').forEach((cb) => {
+      cb.onchange = () => {
+        const vid = cb.dataset.vid;
+        const grp = cb.dataset.group;
+        cfg.variants = cfg.variants || [];
+        if (cb.checked) {
+          if (grp) {
+            const sameGrp = new Set(variants.filter((v) => v.exclusive_group === grp).map((v) => v.variant_id));
+            cfg.variants = cfg.variants.filter((x) => !sameGrp.has(x));
+          }
+          if (!cfg.variants.includes(vid)) cfg.variants.push(vid);
+        } else {
+          cfg.variants = cfg.variants.filter((x) => x !== vid);
+        }
+        renderHeroEditor();
+        renderTierBoard();
+      };
+    });
+  }
+
+  function renderPresetsAndRules() {
+    const pWrap = $('preset-list');
+    const presetsList = Array.isArray(boot.presets) ? boot.presets : Object.values(boot.presets || {});
+    pWrap.innerHTML = presetsList.map((p) => `
+      <button class="preset-btn ${profile.preset === p.id ? 'active' : ''}" data-preset="${esc(p.id)}">
+        <strong>${esc(p.name)}</strong>
+      </button>
+    `).join('');
+    pWrap.querySelectorAll('.preset-btn').forEach((btn) => {
+      btn.onclick = () => { profile.preset = btn.dataset.preset; renderPresetsAndRules(); };
+    });
+
+    $('must-ban-select').innerHTML = boot.weight_heroes.map((hid) => `<option value="${hid}">${esc(heroName(hid))}</option>`).join('');
+    const mustBan = profile.must_ban || [];
+    $('must-ban-tags').innerHTML = mustBan.map((hid) =>
+      `<span class="chip danger">${esc(heroName(hid))} <a href="#" data-del-mb="${hid}" style="color:inherit;text-decoration:none">×</a></span>`
+    ).join('') || '<span class="muted">无</span>';
+    $('must-ban-tags').querySelectorAll('a[data-del-mb]').forEach((a) => {
+      a.onclick = (e) => {
+        e.preventDefault();
+        profile.must_ban = (profile.must_ban || []).filter((x) => x !== Number(a.dataset.delMb));
+        renderPresetsAndRules();
+      };
+    });
+
+    $('rule-count').textContent = `${(profile.rules_overlay || []).length + mustBan.length} 条`;
+    $('overlay-rules-list').innerHTML = (profile.rules_overlay || []).map((r) => `
+      <div class="rule-item">
+        <span>${esc(r.description || r.id)}</span>
+        <button class="btn danger xs" data-del-rule="${esc(r.id)}">删</button>
+      </div>
+    `).join('');
+    $('overlay-rules-list').querySelectorAll('button[data-del-rule]').forEach((b) => {
+      b.onclick = () => {
+        profile.rules_overlay = profile.rules_overlay.filter((r) => r.id !== b.dataset.delRule);
+        renderPresetsAndRules();
+      };
+    });
+
+    $('snapshot-select').innerHTML = (boot.snapshots || []).map((s) => `<option value="${esc(s.id)}">${esc(s.id)}</option>`).join('') || '<option value="">无快照</option>';
+  }
+
+  async function saveProfile(reason = 'manual') {
+    clearTimeout(autoSaveTimer);
+    const res = await api('/api/profile', 'POST', { profile, reason });
+    profile = res.profile;
+    boot.snapshots = res.snapshots;
+    if ($('cfg-save-hint')) $('cfg-save-hint').textContent = '已保存';
+    renderTopStatus();
+    renderOwnBoxGrid();
+    renderPresetsAndRules();
+    renderDraft();
+    toast('盒子与偏好已保存生效');
+    runSolve();
+  }
+
+  async function loadDrills() {
+    const wrap = $('drills-list');
+    wrap.innerHTML = '<div class="muted">生成考题中...</div>';
+    try {
+      const res = await api('/api/drills');
+      wrap.innerHTML = res.drills.map((d) => {
+        const rec = d.recommended;
+        const altOpts = d.alternatives.map((a) => `<option value="${a.hero_id}">${esc(a.name)}</option>`).join('');
+        return `<div class="drill-card">
+          <strong>${esc(d.title)}</strong> <span class="chip">${esc(d.map_name)}</span>
+          <div class="muted mt-xs">推荐：${rec.action === 'Pick' ? '选' : '禁'} ${esc(rec.names.join('、'))}</div>
+          <div class="inline-form wrap mt-xs">
+            <button class="btn primary xs" data-agree="${esc(d.id)}">同意</button>
+            <select data-alt="${esc(d.id)}">${altOpts}</select>
+            <select data-kind="${esc(d.id)}">
+              <option value="rule">加规则</option>
+              <option value="ban_must">必Ban</option>
+              <option value="mark_core">真核</option>
+              <option value="mark_bait">假核</option>
+            </select>
+            <button class="btn secondary xs" data-swap="${esc(d.id)}">换选</button>
+          </div>
+        </div>`;
+      }).join('');
+      wrap.querySelectorAll('button[data-agree]').forEach((b) => {
+        b.onclick = async () => {
+          const r = await api('/api/drills/apply', 'POST', { drill_id: b.dataset.agree, agree: true });
+          toast(r.diff.join('；'));
+        };
+      });
+      wrap.querySelectorAll('button[data-swap]').forEach((b) => {
+        b.onclick = async () => {
+          const id = b.dataset.swap;
+          const hid = Number(wrap.querySelector(`select[data-alt="${id}"]`).value);
+          const kind = wrap.querySelector(`select[data-kind="${id}"]`).value;
+          const r = await api('/api/drills/apply', 'POST', { drill_id: id, chosen_hero_id: hid, action_kind: kind, note: '' });
+          profile = r.profile;
+          boot.snapshots = r.snapshots;
+          renderTierBoard();
+          renderPresetsAndRules();
+          toast(r.diff.join('；'));
+        };
+      });
+    } catch (err) {
+      wrap.innerHTML = `<div class="alert-box warn">${esc(err.message)}</div>`;
+    }
+  }
+
+  function renderLlmAndPack() {
+    const llm = profile.llm_settings || {};
+    $('llm-url').value = llm.base_url || 'https://api.openai.com/v1';
+    $('llm-model').value = llm.model || 'gpt-4o-mini';
+    $('llm-key').value = '';
+    $('llm-key').placeholder = llm.has_api_key ? '已保存（留空不变）' : 'API Key（留空纯本地）';
+    if ($('pack-info')) {
+      const p = boot.pack;
+      $('pack-info').innerHTML = `<div><strong>${esc(p.pack_id)}</strong> <span class="chip accent">${esc(p.version)}</span></div>`;
+    }
+  }
+
+  function renderPatchPreview(targetEl, res) {
+    if (res.disabled) {
+      targetEl.innerHTML = `<div class="alert-box warn">${esc(res.reason || '未配置 API Key')}</div>`;
+      return;
+    }
+    const diff = (res.diff_summary || []).map((line) => `<li>${esc(line)}</li>`).join('') || '<li>无变更</li>';
+    targetEl.innerHTML = `<div class="diff-box"><ul>${diff}</ul><button class="btn primary xs" data-confirm-patch="1">确认应用</button></div>`;
+    const btn = targetEl.querySelector('button[data-confirm-patch]');
+    if (btn) {
+      btn.onclick = async () => {
+        const applied = await api('/api/profile/patch', 'POST', { patch: res.patch });
+        profile = applied.profile;
+        boot.snapshots = applied.snapshots;
+        renderTierBoard();
+        renderPresetsAndRules();
+        toast(`已应用 ${applied.diff.length} 项变更`);
+        targetEl.innerHTML = `<div class="alert-box ok">已生效</div>`;
+      };
+    }
+  }
+
+  async function init() {
+    boot = await api('/api/bootstrap');
+    profile = boot.profile;
+    selectedHeroId = profile.own_box[0] || null;
+    templateSet = new Set((boot.vision.templates || []).map(Number));
+
+    // Desktop always-on-top toggle
+    const onTopBtn = $('btn-ontop');
+    if (boot.desktop && boot.desktop.enabled && onTopBtn) {
+      let pinned = Boolean(boot.desktop.on_top);
+      const syncPin = () => {
+        onTopBtn.hidden = false;
+        onTopBtn.classList.toggle('pinned', pinned);
+        onTopBtn.title = pinned ? '已置顶（点击取消）' : '点击置顶';
+      };
+      syncPin();
+      onTopBtn.onclick = async () => {
+        const r = await api('/api/window/ontop', 'POST', { on_top: !pinned });
+        pinned = Boolean(r.on_top);
+        syncPin();
+      };
+    }
+
+    // Direct top view tabs & remaining dialogs
+    $('tab-view-bp').onclick = () => switchView('bp');
+    $('tab-view-config').onclick = () => switchView('config');
+    $('btn-open-vision').onclick = () => { refreshWindows(); $('vision-dialog').showModal(); };
+    $('btn-open-settings').onclick = () => { renderLlmAndPack(); $('settings-dialog').showModal(); };
+    document.querySelectorAll('[data-close]').forEach((b) => {
+      b.onclick = () => $(b.dataset.close)?.close();
+    });
+    ['vision-dialog', 'settings-dialog', 'fix-dialog'].forEach((id) => {
+      $(id)?.addEventListener('click', (e) => { if (e.target === $(id)) $(id).close(); });
+    });
+    $('cfg-hero-search').oninput = () => renderPoolGrid();
+    $('btn-cfg-clear').onclick = () => {
+      profile.own_box = [];
+      selectedHeroId = null;
+      renderOwnBoxGrid();
+      renderPoolGrid();
+      renderHeroEditor();
+      scheduleAutoSave('clear_box');
+      toast('已清空盒子，请从下方点选头像加入');
+    };
+    $('btn-cfg-from-draft').onclick = () => {
+      const ownDraftIds = (draftState.boxes[draftState.side] || []).map(Number).filter((h) => h > 0 && h < 900000);
+      if (!ownDraftIds.length) {
+        toast('当前对局尚未识别到我方英雄');
+        return;
+      }
+      profile.own_box = Array.from(new Set(ownDraftIds)).slice(0, 15);
+      profile.own_box.forEach((h) => heroConfig(h));
+      selectedHeroId = profile.own_box[0] || null;
+      renderOwnBoxGrid();
+      renderPoolGrid();
+      renderHeroEditor();
+      scheduleAutoSave('import_from_draft');
+      toast(`已从当前对局导入 ${profile.own_box.length} 名英雄`);
+    };
+    $('fix-search').oninput = (e) => renderFixHeroGrid(e.target.value);
+    $('btn-toggle-fix').onclick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      fixMode = !fixMode;
+      $('btn-toggle-fix').classList.toggle('active-fix', fixMode);
+      $('manual-drawer').classList.toggle('fix-mode', fixMode);
+      toast(fixMode ? '纠错模式已开：点头像即换人，再点「纠错」退出' : '已退出纠错模式');
+    };
+    $('vision-preview').onclick = (e) => {
+      if (!lastEffectiveLayout) return;
+      const rect = e.target.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const nx = (e.clientX - rect.left) / rect.width;
+      const ny = (e.clientY - rect.top) / rect.height;
+      for (const sKey of ['0', '1']) {
+        const boxes = lastEffectiveLayout[`side_${sKey}`] || [];
+        for (let idx = 0; idx < boxes.length; idx += 1) {
+          const b = boxes[idx];
+          if (nx >= b[0] && nx <= b[2] && ny >= b[1] && ny <= b[3]) {
+            $('cal-side').value = sKey;
+            $('cal-slot').value = String(idx);
+            openFixDialog(Number(sKey), idx);
+            return;
+          }
+        }
+      }
+    };
+
+    $('draft-map').innerHTML = Object.entries(boot.catalog.maps).map(([mid, name]) =>
+      `<option value="${mid}">${esc(name)}</option>`
+    ).join('');
+    $('cal-hero').innerHTML = boot.weight_heroes.map((hid) =>
+      `<option value="${hid}">${esc(heroName(hid))}</option>`
+    ).join('');
+    $('vision-status').textContent = boot.vision.available
+      ? `本机模板 ${boot.vision.templates.length} 个`
+      : '未安装 pillow/numpy';
+
+    const s0 = boot.catalog.samples[0];
+    draftState = {
+      map: s0 ? s0.map : Number(Object.keys(boot.catalog.maps)[0]),
+      side: s0 ? s0.side : 0,
+      boxes: s0 ? [s0.boxes[0].slice(), s0.boxes[1].slice()] : [profile.own_box.slice(), profile.own_box.slice()],
+      steps: s0 ? s0.steps.slice(0, 2) : [],
+    };
+
+    renderTopStatus();
+    renderDraft();
+    renderLlmAndPack();
+    runSolve();
+
+    // Events - profile
+    $('btn-save-profile').onclick = () => saveProfile('manual');
+    $('btn-add-must-ban').onclick = () => {
+      const hid = Number($('must-ban-select').value);
+      profile.must_ban = profile.must_ban || [];
+      if (hid && !profile.must_ban.includes(hid)) {
+        profile.must_ban.push(hid);
+        renderPresetsAndRules();
+        scheduleAutoSave('add_must_ban');
+      }
+    };
+    $('btn-rollback').onclick = async () => {
+      const sid = $('snapshot-select').value;
+      if (!sid) return;
+      const res = await api('/api/profile/rollback', 'POST', { snapshot_id: sid });
+      profile = res.profile;
+      renderConfigWorkspace();
+      toast('已回滚');
+    };
+
+    // Events - draft
+    $('draft-map').onchange = (e) => { draftState.map = Number(e.target.value); runSolve(); };
+    $('draft-side').onchange = (e) => { draftState.side = Number(e.target.value); renderDraft(); runSolve(); };
+    $('btn-sync-own-box').onclick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const validOwn = (profile.own_box || []).map(Number).filter((h) => h > 0 && h < 900000).slice(0, 15);
+      if (!validOwn.length) {
+        switchView('config');
+        toast('请先在「盒子偏好」中选择你的英雄');
+        return;
+      }
+      let padSeq = draftState.side === 0 ? 900001 : 910001;
+      while (validOwn.length < 15) {
+        validOwn.push(padSeq);
+        padSeq += 1;
+      }
+      draftState.boxes[draftState.side] = validOwn;
+      draftState.steps = [];
+      pendingTargets = [];
+      renderDraft();
+      runSolve();
+      toast('已导入我的配置盒子');
+    };
+    $('btn-load-sample').onclick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const s = boot.catalog.samples[Math.floor(Math.random() * boot.catalog.samples.length)];
+      draftState = { map: s.map, side: s.side, boxes: [s.boxes[0].slice(), s.boxes[1].slice()], steps: s.steps.slice(0, 2) };
+      pendingTargets = [];
+      renderDraft();
+      runSolve();
+    };
+    $('btn-undo-step').onclick = () => { pendingTargets = []; draftState.steps.pop(); renderDraft(); runSolve(); };
+    $('btn-reset-steps').onclick = () => { pendingTargets = []; draftState.steps = []; renderDraft(); runSolve(); };
+    $('btn-skip-ban').onclick = () => {
+      const r = currentRule();
+      if (r && r.action_type === 'Ban') {
+        pendingTargets = [];
+        draftState.steps.push([]);
+        renderDraft();
+        runSolve();
+      }
+    };
+
+    // Events - vision
+    async function refreshWindows() {
+      try {
+        const res = await api('/api/vision/windows');
+        const sel = $('vision-window-select');
+        const prev = sel.value;
+        detectedWindows = res.windows || [];
+        sel.innerHTML = detectedWindows.map((w) => {
+          const prefix = w.is_game ? (w.minimized ? '[最小化] ' : '[游戏] ') : '';
+          const sizeTxt = w.minimized ? '请还原' : `${w.size[0]}x${w.size[1]}`;
+          return `<option value="${w.hwnd}">${prefix}${esc(w.title)} (${sizeTxt})</option>`;
+        }).join('') || '<option value="">未检测到窗口</option>';
+        const gameWin = detectedWindows.find((w) => w.is_game && !w.minimized);
+        if (gameWin) sel.value = String(gameWin.hwnd);
+        else if (prev && detectedWindows.some((w) => String(w.hwnd) === prev)) sel.value = prev;
+      } catch {
+        detectedWindows = [];
+      }
+    }
+
+    function applyVisionResponse(res) {
+      if (!res.ok) {
+        $('vision-result').textContent = res.error || '识图失败';
+        return;
+      }
+      if (res.raw_base64) lastVisionImageB64 = res.raw_base64;
+      if (res.effective_layout) lastEffectiveLayout = res.effective_layout;
+      const preview = $('vision-preview');
+      if (res.preview_base64) {
+        preview.src = res.preview_base64;
+        preview.hidden = false;
+      }
+      const s0 = res.sides['0'] || [];
+      const s1 = res.sides['1'] || [];
+      const h0 = s0.filter((s) => s.matched).length;
+      const h1 = s1.filter((s) => s.matched).length;
+      const sym = res.symmetry_audit || {};
+      if (res.window && sym.ok === false && (h0 + h1) < 4) {
+        const warnMsg = '对称锚点校验未通过：请确认游戏已进入 BP 界面且未被遮挡';
+        $('vision-result').textContent = warnMsg;
+        $('vision-live-text').textContent = warnMsg;
+        $('vision-live-bar').hidden = false;
+        toast(warnMsg);
+        return;
+      }
+
+      // Auto-sync detected map!
+      if (res.detected_map_id && boot.catalog.maps[String(res.detected_map_id)]) {
+        draftState.map = Number(res.detected_map_id);
+      }
+
+      // Auto-sync own side: gold '先手' left -> 0, blue '后手' right -> 1!
+      const detOwn = res.detected_own_side !== undefined ? res.detected_own_side : res.detected_first_side;
+      if (detOwn === 0 || detOwn === 1) {
+        draftState.side = detOwn;
+      }
+
+      // Build crash-proof 15-hero rosters combining bright '上阵英雄' picked column + available scroll slots + banned slots.
+      let syncedSides = 0;
+      const pickedForSteps = { 0: [], 1: [] };
+      const bannedForSteps = { 0: [], 1: [] };
+
+      ['0', '1'].forEach((sKey) => {
+        const sIdx = Number(sKey);
+        const slots = res.sides[sKey] || [];
+        const pCount = Number((res.picked_counts && res.picked_counts[sIdx]) || 0);
+        const bCount = Number((res.banned_counts && res.banned_counts[sIdx]) || 0);
+        const rawPickedIds = ((res.picked_heroes && res.picked_heroes[sKey]) || []).map((v) => Number(v || 0));
+        const matchedAvail = slots.filter((x) => x.status === 'available' && x.matched && Number(x.hero_id || 0) > 0);
+        const totalEvidence = matchedAvail.length + rawPickedIds.filter((x) => x > 0).length + pCount + bCount;
+
+        if (totalEvidence >= 3) {
+          const unique = [];
+          const seen = new Set();
+          let skinSeq = sIdx === 0 ? 900001 : 910001;
+          let banSeq = sIdx === 0 ? 920001 : 925001;
+
+          // 1. Add already-picked heroes (from bright '上阵英雄' column) so mid-draft team state is exact!
+          for (let pi = 0; pi < pCount && unique.length < 15; pi += 1) {
+            const phid = rawPickedIds[pi] || 0;
+            if (phid > 0 && !seen.has(phid)) {
+              seen.add(phid);
+              unique.push(phid);
+              pickedForSteps[sIdx].push(phid);
+            } else {
+              while (seen.has(skinSeq)) skinSeq += 1;
+              seen.add(skinSeq);
+              unique.push(skinSeq);
+              pickedForSteps[sIdx].push(skinSeq);
+              skinSeq += 1;
+            }
+          }
+
+          // 2. Add unstamped available heroes from '英雄列表' scroll.
+          for (const x of slots) {
+            if (unique.length >= 15 - bCount) break;
+            if (x.status === 'banned' || x.status === 'picked') continue;
+            const hid = Number(x.hero_id || 0);
+            if (x.matched && hid > 0 && !seen.has(hid)) {
+              seen.add(hid);
+              unique.push(hid);
+            }
+          }
+
+          // 3. Fill any remaining available slots (uncalibrated skins) strictly with neutral placeholders.
+          // NEVER backfill from profile.own_box — otherwise heroes the user does NOT have get recommended!
+          const targetAvailTotal = Math.max(0, 15 - bCount);
+          while (unique.length < targetAvailTotal) {
+            while (seen.has(skinSeq)) skinSeq += 1;
+            seen.add(skinSeq);
+            unique.push(skinSeq);
+            skinSeq += 1;
+          }
+
+          // 4. Add distinct banned slots so every past 1-ban / 2-ban step validates 100% cleanly!
+          while (unique.length < 15) {
+            while (seen.has(banSeq)) banSeq += 1;
+            seen.add(banSeq);
+            unique.push(banSeq);
+            bannedForSteps[sIdx].push(banSeq);
+            banSeq += 1;
+          }
+
+          draftState.boxes[sIdx] = unique;
+          syncedSides += 1;
+        }
+      });
+
+      // Reconstruct 100% legal step history up to inferred_sequence (NEVER pushing 1 hero into a 2-ban step!).
+      if (syncedSides || res.active_target_side !== null || res.pick_prompt_side !== null) {
+        const targetSeq = Math.max(1, Math.min(21, Number(res.inferred_sequence || 1)));
+        const used = [new Set(), new Set()];
+        const banQueue = [bannedForSteps[0].slice(), bannedForSteps[1].slice()];
+        const pickQueue = [pickedForSteps[0].slice(), pickedForSteps[1].slice()];
+        const steps = [];
+        for (let i = 0; i < targetSeq - 1 && i < boot.rules.length; i += 1) {
+          const rule = boot.rules[i];
+          const tSide = rule.target_side;
+          const box = draftState.boxes[tSide] || [];
+          if (rule.action_type === 'Ban') {
+            const availBans = banQueue[tSide].filter((h) => box.includes(h) && !used[tSide].has(h));
+            if (availBans.length >= rule.target_count) {
+              const chosen = availBans.slice(0, rule.target_count);
+              chosen.forEach((h) => {
+                used[tSide].add(h);
+                banQueue[tSide].splice(banQueue[tSide].indexOf(h), 1);
+              });
+              steps.push(chosen);
+            } else {
+              // Always push [] (skip-ban) rather than a partial 1-element list on a 2-ban rule!
+              steps.push([]);
+            }
+          } else {
+            const picked = [];
+            while (picked.length < rule.target_count && pickQueue[tSide].length) {
+              const cand = pickQueue[tSide].shift();
+              if (box.includes(cand) && !used[tSide].has(cand)) {
+                used[tSide].add(cand);
+                picked.push(cand);
+              }
+            }
+            while (picked.length < rule.target_count) {
+              const fb = box.find((h) => !used[tSide].has(h) && h < 920000) || box.find((h) => !used[tSide].has(h));
+              if (!fb) break;
+              used[tSide].add(fb);
+              picked.push(fb);
+            }
+            steps.push(picked);
+          }
+        }
+        draftState.steps = steps;
+        pendingTargets = [];
+      }
+
+      const mapTxt = boot.catalog.maps[String(draftState.map)] || '';
+      const sideTxt = draftState.side === 0 ? '先手' : '后手';
+      const stepTxt = `第${draftState.steps.length + 1}手`;
+      const symBadge = sym.ok ? ' · ✓对称校验' : '';
+      const msg = syncedSides
+        ? `${mapTxt} · ${sideTxt}${stepTxt}（左${h0}/15·右${h1}/15${symBadge}）`
+        : `左${h0}/15 · 右${h1}/15${symBadge}（点「标框」或右键头像纠错）`;
+      $('vision-result').textContent = msg;
+      $('vision-live-text').textContent = msg;
+      $('vision-live-bar').hidden = false;
+      toast(msg);
+      renderDraft();
+    }
+
+    async function oneClickCaptureGame(openPreview = false) {
+      if (activeView !== 'bp') switchView('bp');
+      $('vision-live-text').textContent = '截屏识别中...';
+      $('vision-live-bar').hidden = false;
+      const curSel = detectedWindows.find((w) => String(w.hwnd) === $('vision-window-select').value);
+      if (!curSel || !curSel.is_game || curSel.minimized) await refreshWindows();
+      const hwnd = $('vision-window-select').value;
+      try {
+        const res = await api('/api/vision/recognize', 'POST', {
+          capture_window: true,
+          hwnd: hwnd || null,
+          include_preview: true,
+        });
+        applyVisionResponse(res);
+        await runSolve();
+        if (openPreview && !$('vision-dialog').open) $('vision-dialog').showModal();
+      } catch (err) {
+        $('vision-result').textContent = err.message;
+        $('vision-live-text').textContent = err.message;
+        toast(err.message);
+      }
+    }
+
+    refreshWindows();
+    $('btn-vision-refresh-win').onclick = refreshWindows;
+    $('btn-vision-grab-win').onclick = () => oneClickCaptureGame(true);
+    $('btn-oneclick-capture').onclick = () => oneClickCaptureGame(false);
+    $('btn-live-open-preview').onclick = () => { refreshWindows(); $('vision-dialog').showModal(); };
+    $('btn-live-hide').onclick = () => { $('vision-live-bar').hidden = true; };
+    $('vision-file').onchange = (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => { lastVisionImageB64 = reader.result; toast('截图已载入'); };
+      reader.readAsDataURL(file);
+    };
+    $('btn-vision-grab').onclick = async () => {
+      const res = await api('/api/vision/recognize', 'POST', { capture_screen: true, include_preview: true });
+      applyVisionResponse(res);
+    };
+    $('btn-vision-run').onclick = async () => {
+      if (!lastVisionImageB64) { toast('先选图'); return; }
+      const res = await api('/api/vision/recognize', 'POST', { image_base64: lastVisionImageB64, include_preview: true });
+      applyVisionResponse(res);
+    };
+    $('btn-vision-cal').onclick = async () => {
+      if (!lastVisionImageB64) { toast('先截屏或传图'); return; }
+      const res = await api('/api/vision/calibrate', 'POST', {
+        image_base64: lastVisionImageB64,
+        side: Number($('cal-side').value),
+        slot: Number($('cal-slot').value),
+        hero_id: Number($('cal-hero').value),
+      });
+      if (!res.ok) { toast(res.error); return; }
+      templateSet = new Set((res.templates || []).map(Number));
+      $('vision-status').textContent = `本机模板 ${res.templates.length} 个`;
+      const reRec = await api('/api/vision/recognize', 'POST', { image_base64: lastVisionImageB64, include_preview: true });
+      applyVisionResponse(reRec);
+      await runSolve();
+      toast(`已保存 ${res.name} 模板`);
+    };
+
+    // Events - drills & LLM
+    $('btn-load-drills').onclick = loadDrills;
+    $('btn-save-llm').onclick = async () => {
+      profile.llm_settings = {
+        base_url: $('llm-url').value.trim(),
+        model: $('llm-model').value.trim(),
+        api_key: $('llm-key').value.trim(),
+        enable_live_commentary: false,
+      };
+      await saveProfile('llm_settings');
+      renderLlmAndPack();
+    };
+    $('btn-clear-llm').onclick = async () => {
+      profile.llm_settings = { base_url: 'https://api.openai.com/v1', model: 'gpt-4o-mini', api_key: '', clear_api_key: true, enable_live_commentary: false };
+      await saveProfile('llm_clear');
+      renderLlmAndPack();
+    };
+    $('btn-llm-checkup').onclick = async () => {
+      const el = $('checkup-output');
+      el.textContent = '分析中...';
+      const res = await api('/api/llm/checkup', 'POST', {});
+      if (res.disabled) { el.innerHTML = `<div class="alert-box warn">${esc(res.reason)}</div>`; return; }
+      el.innerHTML = (res.questions || []).map((q, i) => `<div>Q${i + 1}. ${esc(q.question)}</div>`).join('') || '无明显歧义';
+    };
+    $('btn-llm-compile').onclick = async () => {
+      const text = $('llm-feedback').value.trim();
+      if (!text) return;
+      $('compile-preview').textContent = '编译中...';
+      const res = await api('/api/llm/compile', 'POST', { text });
+      renderPatchPreview($('compile-preview'), res);
+    };
+  }
+
+  document.addEventListener('DOMContentLoaded', () => {
+    init().catch((err) => toast(`初始化失败：${err.message}`));
+  });
+})();

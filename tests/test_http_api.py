@@ -1,0 +1,106 @@
+from __future__ import annotations
+
+import base64
+import io
+import json
+import tempfile
+import threading
+import unittest
+import urllib.request
+
+from open_bp.server import create_server
+from open_bp.vision import VISION_AVAILABLE
+
+
+class TestHttpApi(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.server, self.ctx = create_server(host="127.0.0.1", port=0, data_dir=self._tmp.name)
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self._tmp.cleanup()
+
+    def _get(self, path: str) -> dict:
+        with urllib.request.urlopen(f"http://127.0.0.1:{self.port}{path}", timeout=10) as r:
+            return json.loads(r.read().decode("utf-8"))
+
+    def _post(self, path: str, payload: dict) -> dict:
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}{path}",
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return json.loads(r.read().decode("utf-8"))
+
+    def test_bootstrap_solve_drills_and_llm_disabled(self) -> None:
+        boot = self._get("/api/bootstrap")
+        self.assertEqual(boot["pack"]["pack_id"], "open-bp-pack")
+        self.assertEqual(len(boot["profile"]["own_box"]), 15)
+
+        # Solve sample step 3
+        sample = boot["catalog"]["samples"][0]
+        res = self._post(
+            "/api/solve",
+            {"state": {"map": sample["map"], "side": sample["side"], "boxes": sample["boxes"], "steps": sample["steps"][:2]}},
+        )
+        self.assertTrue(res["ok"])
+        self.assertGreaterEqual(len(res["result"]["scenarios"]), 1)
+        self.assertIn("basic", res["result"])
+        self.assertIn("advanced", res["result"])
+        self.assertEqual(len(res["result"]["basic"]["own"]), 5)
+        self.assertEqual(len(res["result"]["advanced"]["own"]), 5)
+
+        # Drills
+        drills = self._get("/api/drills")
+        self.assertEqual(len(drills["drills"]), 3)
+        d0 = drills["drills"][0]
+        alt_id = d0["alternatives"][0]["hero_id"]
+        applied = self._post("/api/drills/apply", {"drill_id": d0["id"], "chosen_hero_id": alt_id, "action_kind": "rule", "note": "习惯"})
+        self.assertTrue(applied["ok"])
+        self.assertTrue(applied["diff"])
+
+        # LLM disabled cleanly
+        chk = self._post("/api/llm/checkup", {})
+        self.assertTrue(chk["disabled"])
+
+        # Static HTML served
+        with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/", timeout=5) as r:
+            html = r.read().decode("utf-8")
+            self.assertIn("Open BP", html)
+
+    @unittest.skipUnless(VISION_AVAILABLE, "pillow/numpy not installed")
+    def test_vision_calibrate_and_recognize_endpoint(self) -> None:
+        from PIL import Image, ImageDraw
+
+        w, h = 480, 270
+        img = Image.new("RGB", (w, h), (15, 20, 25))
+        draw = ImageDraw.Draw(img)
+        draw.rectangle([20, 60, 80, 120], fill=(220, 80, 80))
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+
+        cal = self._post("/api/vision/calibrate", {"image_base64": b64, "side": 0, "slot": 0, "hero_id": 37})
+        self.assertTrue(cal["ok"])
+        self.assertIn(37, cal["templates"])
+
+        rec = self._post("/api/vision/recognize", {"image_base64": b64, "threshold": 0.7, "include_preview": True})
+        self.assertTrue(rec["ok"])
+        self.assertEqual(rec["sides"]["0"][0]["hero_id"], 37)
+        self.assertTrue(rec.get("preview_base64"))
+
+        wins = self._get("/api/vision/windows")
+        self.assertTrue(wins["ok"])
+        self.assertIn("windows", wins)
+        self.assertIsInstance(wins["windows"], list)
+
+
+if __name__ == "__main__":
+    unittest.main()

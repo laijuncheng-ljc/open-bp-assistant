@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "skeletons": [
+    {
+      "id": "entry_and_followup",
+      "name": "强开进场 + 后继收割骨架",
+      "requirements": [
+        { "label": "进场支点", "hero_ids": [99273, 99244, 99261, 99283, 99185], "tags": ["entry_enabler"] },
+        { "label": "收割主力", "hero_ids": [99272, 99287, 99264, 99242, 99281, 89], "tags": ["burst"] },
+        { "label": "后继保障", "hero_ids": [99293, 99232, 99292, 29, 100], "tags": ["healer"] }
+      ],
+      "opening_tip": "先确认进场支点的安全落点，再留一名可接力的收割手，避免首回合孤军深入。"
+    },
+    {
+      "id": "long_range_finish",
+      "name": "长手压制 + 补刀核骨架",
+      "requirements": [
+        { "label": "长手压制", "hero_ids": [99261, 99290, 99225, 99293, 51, 99241], "tags": ["long_range"] },
+        { "label": "高爆发补刀", "hero_ids": [99287, 99272, 99264, 99291, 99281, 99216], "tags": ["single_target", "burst"] }
+      ],
+      "opening_tip": "先用射程压低敌方关键目标血线，逼迫对手交出续航或走位后再由补刀核完成收割。"
+    },
+    {
+      "id": "turtle_core",
+      "name": "双保反打阵地骨架",
+      "requirements": [
+        { "label": "护卫前排", "hero_ids": [37, 99294, 122, 99228, 99270, 99239], "tags": ["tank"] },
+        { "label": "驱散续航", "hero_ids": [99293, 29, 100, 99232, 99184, 31], "tags": ["healer", "dispel"] },
+        { "label": "防反核心", "hero_ids": [99287, 99264, 89, 99291], "tags": ["attrition", "single_target"] }
+      ],
+      "opening_tip": "开局稳住护卫与驱散覆盖范围，不要盲目脱离阵型追击，等对手先手空档再反打。"
+    },
+    {
+      "id": "wind_rush_axis",
+      "name": "天女提速强开骨架",
+      "requirements": [
+        { "label": "提速载体", "hero_ids": [99285, 99237, 99229, 99248, 94], "tags": ["wind_enabler", "wind_carrier"] },
+        { "label": "突进执行者", "hero_ids": [99281, 99283, 99273, 99242, 99272, 67, 99216], "tags": ["rush"] }
+      ],
+      "opening_tip": "围绕提速位提前规划站位，优先触发关键突进手的先手威慑并预留退路。"
+    },
+    {
+      "id": "control_chain",
+      "name": "先手控制干扰骨架",
+      "requirements": [
+        { "label": "控制干扰", "hero_ids": [99251, 99225, 99244, 99290, 9, 129, 99197], "tags": ["control"] },
+        { "label": "跟进输出", "hero_ids": [99287, 99281, 99291, 99242, 99273], "tags": ["burst", "aoe"] }
+      ],
+      "opening_tip": "留意对手防沉默饰品与驱散顺序，优先打乱核心轴的行动衔接而非单纯拼伤害。"
+    }
+  ]
+}
