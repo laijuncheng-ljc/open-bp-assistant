@@ -11,14 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-FIXED_SCALE = 1024.0
-
-
-def feature_key(tag: str) -> int:
-    return int.from_bytes(
-        hashlib.blake2b(tag.encode("utf-8"), digest_size=8, person=b"obp-k2").digest(),
-        "little",
-    )
+QUANT_SCALE = 2048.0
 
 
 def default_pack_dir() -> Path:
@@ -48,10 +41,10 @@ def sha256_file(path: Path) -> str:
 
 def _unpack_model_blob(raw_compressed: bytes) -> dict[str, Any]:
     buf = memoryview(zlib.decompress(raw_compressed))
-    if bytes(buf[:4]) != b"OBP2":
+    if bytes(buf[:4]) != b"OBP3":
         raise ValueError("Invalid model binary header.")
-    n_h, n_m, n_ctx, n_rel, n_lad = struct.unpack_from("<5H", buf, 4)
-    off = 14
+    n_h, n_m, d_lat, n_lad = struct.unpack_from("<4H", buf, 4)
+    off = 12
 
     heroes = list(struct.unpack_from(f"<{n_h}I", buf, off))
     off += 4 * n_h
@@ -61,15 +54,16 @@ def _unpack_model_blob(raw_compressed: bytes) -> dict[str, Any]:
     off += n_h
     tier_rank = list(struct.unpack_from(f"<{n_h}B", buf, off))
     off += n_h
-
-    inv = 1.0 / FIXED_SCALE
-    risk = [v * inv for v in struct.unpack_from("<5h", buf, off)]
-    off += 10
-    shared = [v * inv for v in struct.unpack_from("<16h", buf, off)]
-    off += 32
-
     map_ids = struct.unpack_from(f"<{n_m}H", buf, off)
     off += 2 * n_m
+
+    inv = 1.0 / QUANT_SCALE
+    risk = [v * inv for v in struct.unpack_from("<5h", buf, off)]
+    off += 10
+    cross_flat = [v * inv for v in struct.unpack_from("<6h", buf, off)]
+    off += 12
+    cross_w = (tuple(cross_flat[:3]), tuple(cross_flat[3:]))
+
     maps: dict[str, list[float]] = {}
     for mid in map_ids:
         maps[str(mid)] = [v * inv for v in struct.unpack_from(f"<{n_h}h", buf, off)]
@@ -80,30 +74,62 @@ def _unpack_model_blob(raw_compressed: bytes) -> dict[str, Any]:
         pair.append([v * inv for v in struct.unpack_from(f"<{n_h}h", buf, off)])
         off += 2 * n_h
 
-    ctx_hashes = struct.unpack_from(f"<{n_ctx}Q", buf, off)
-    off += 8 * n_ctx
-    ctx_hash: dict[int, list[float]] = {}
-    for kh in ctx_hashes:
-        ctx_hash[int(kh)] = [v * inv for v in struct.unpack_from(f"<{n_h}h", buf, off)]
+    counter: list[list[float]] = []
+    for _ in range(n_h):
+        counter.append([v * inv for v in struct.unpack_from(f"<{n_h}h", buf, off)])
         off += 2 * n_h
 
-    rel_hashes = struct.unpack_from(f"<{n_rel}Q", buf, off)
-    off += 8 * n_rel
-    rel_vals = struct.unpack_from(f"<{n_rel}h", buf, off)
-    rel_hash = {int(kh): v * inv for kh, v in zip(rel_hashes, rel_vals)}
+    step_map: dict[str, tuple[tuple[float, ...], ...]] = {}
+    for mid in map_ids:
+        rows_st = []
+        for _ in range(20):
+            rows_st.append(tuple(v * inv for v in struct.unpack_from(f"<{d_lat}h", buf, off)))
+            off += 2 * d_lat
+        step_map[str(mid)] = tuple(rows_st)
+
+    board_emb = []
+    for _k in range(2):
+        k_groups = []
+        for _g in range(5):
+            g_heroes = []
+            for _h in range(n_h):
+                g_heroes.append(tuple(v * inv for v in struct.unpack_from(f"<{d_lat}h", buf, off)))
+                off += 2 * d_lat
+            k_groups.append(tuple(g_heroes))
+        board_emb.append(tuple(k_groups))
+
+    w_out = []
+    for _k in range(2):
+        k_rows = []
+        for _h in range(n_h):
+            k_rows.append(tuple(v * inv for v in struct.unpack_from(f"<{d_lat}h", buf, off)))
+            off += 2 * d_lat
+        w_out.append(tuple(k_rows))
+
+    b_out = []
+    for _k in range(2):
+        b_out.append(tuple(v * inv for v in struct.unpack_from(f"<{n_h}h", buf, off)))
+        off += 2 * n_h
+
+    if off != len(buf):
+        raise ValueError("Model checkpoint length mismatch.")
 
     return {
         "heroes": heroes,
         "ladder": ladder,
         "index": {int(h): i for i, h in enumerate(heroes)},
+        "latent_dim": int(d_lat),
         "role_bits": role_bits,
         "tier_rank": tier_rank,
         "risk": risk,
-        "shared": shared,
+        "cross_w": cross_w,
         "maps": maps,
         "pair": pair,
-        "ctx_hash": ctx_hash,
-        "rel_hash": rel_hash,
+        "counter": counter,
+        "step_map": step_map,
+        "board_emb": tuple(board_emb),
+        "w_out": tuple(w_out),
+        "b_out": tuple(b_out),
     }
 
 

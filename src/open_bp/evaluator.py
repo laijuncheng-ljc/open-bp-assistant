@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from itertools import combinations
+import math
+from operator import mul
 from typing import Any
 
-from .knowledge import KnowledgePack, feature_key
+from .knowledge import KnowledgePack
 from .profile import TIER_LABELS, UserProfile
 from .rules import BP_RULES
 from .state import BPState, SLOT_STRIDE
@@ -54,27 +56,25 @@ class PersonalizedEvaluator:
         self.index = {a: data["index"].get(h) for a, h in self.ids.items()}
         self.mid = str(int(map_id))
         self.map_id_int = int(map_id)
-        self.ctx_hash = data["ctx_hash"]
-        self.rel_hash = data["rel_hash"]
-        self.base: list[list[float]] = []
-
-        for i, r in enumerate(BP_RULES):
-            k = r.action_code
-            phase = 0 if i < 5 else 1 if i < 13 else 2
-            keys = (
-                feature_key(f"c:0:{k}"),
-                feature_key(f"c:1:{k}/{phase}"),
-                feature_key(f"c:2:{k}/{r.target_side}"),
-                feature_key(f"c:3:{i}"),
-                feature_key(f"c:4:{k}/{self.mid}"),
+        self.d_lat = int(data["latent_dim"])
+        step_map_dict = data["step_map"]
+        if self.mid in step_map_dict:
+            self.step_latents = step_map_dict[self.mid]
+        else:
+            self.step_latents = tuple(
+                tuple(sum(col) / len(col) for col in zip(*(m[st] for m in step_map_dict.values())))
+                for st in range(len(BP_RULES))
             )
-            rows = [self.ctx_hash[kh] for kh in keys if kh in self.ctx_hash]
-            self.base.append([sum(row[j] for row in rows) for j in range(len(data["heroes"]))])
+        self.board_emb = data["board_emb"]
+        self.w_out = data["w_out"]
+        self.b_out = data["b_out"]
+        self.cross_w = data["cross_w"]
 
         singles = data["maps"].get(self.mid)
         if singles is None:
             singles = [sum(x) / len(x) for x in zip(*data["maps"].values())]
-        rel = self.rel_hash
+        pair_mat = data["pair"]
+        counter_mat = data["counter"]
         self.single: dict[int, float] = {}
         self.roles: dict[int, int] = {}
         self.ally: dict[tuple[int, int], float] = {}
@@ -92,24 +92,14 @@ class PersonalizedEvaluator:
                         self.counter[a, b] = 0.0
                 continue
             seen = j is not None and data["tier_rank"][j] > 0
-            self.single[a] = singles[j] if seen else rel.get(feature_key(f"r:hero:{h}"), -0.08)
+            self.single[a] = singles[j] if seen else -0.08
             self.roles[a] = int(data["role_bits"][j]) if j is not None else 0
             for b, hb in self.ids.items():
-                x, y = str(h), str(hb)
-                pair_tag = "|".join(sorted((x, y)))
+                l = self.index[b]
                 if a // SLOT_STRIDE == b // SLOT_STRIDE:
-                    l = self.index[b]
-                    self.ally[a, b] = (
-                        data["pair"][j][l]
-                        if seen and l is not None and data["tier_rank"][l] > 0
-                        else rel.get(feature_key(f"r:ally:{pair_tag}"), 0.0)
-                    )
+                    self.ally[a, b] = pair_mat[j][l] if (seen and l is not None and data["tier_rank"][l] > 0) else 0.0
                 else:
-                    self.counter[a, b] = (
-                        (1 if x < y else -1) * rel.get(feature_key(f"r:counter:{pair_tag}"), 0.0)
-                        if x != y
-                        else 0.0
-                    )
+                    self.counter[a, b] = counter_mat[j][l] if (j is not None and l is not None and h != hb) else 0.0
 
         self.cover = [
             sum(v for i, v in enumerate(data["risk"]) if bits & (1 << i))
@@ -166,11 +156,55 @@ class PersonalizedEvaluator:
             self.variant_synergy[a] = syn
             self.variant_counter[a] = cnt
 
+    def _latent_step_scores(
+        self,
+        step_i: int,
+        available_target: list[int],
+        groups: list[list[int]],
+    ) -> dict[int, float]:
+        k = BP_RULES[step_i].action_code
+        b_emb_k = self.board_emb[k]
+        vecs = [self.step_latents[step_i]]
+        idx_map = self.index
+        for g_idx, grp in enumerate(groups):
+            emb_g = b_emb_k[g_idx]
+            for slot in grp:
+                h_idx = idx_map[slot]
+                if h_idx is not None:
+                    vecs.append(emb_g[h_idx])
+        hidden = tuple(map(math.tanh, map(sum, zip(*vecs))))
+        wo_k = self.w_out[k]
+        bo_k = self.b_out[k]
+        cw0, cw1, cw2 = self.cross_w[k]
+        ids_map = self.ids
+        opp_rem_ids = {ids_map[a] for a in groups[4]}
+        opp_pick_ids = {ids_map[a] for a in groups[1]}
+        opp_ban_ids = {ids_map[a] for a in groups[3]}
+        scores: dict[int, float] = {}
+        for a in available_target:
+            hid = ids_map[a]
+            if hid >= 900000:
+                scores[a] = -10.0
+                continue
+            idx = idx_map[a]
+            if idx is not None:
+                sc = bo_k[idx] + sum(map(mul, wo_k[idx], hidden))
+            else:
+                sc = -0.65
+            if hid in opp_rem_ids:
+                sc += cw0
+            if hid in opp_pick_ids:
+                sc += cw1
+            if hid in opp_ban_ids:
+                sc += cw2
+            scores[a] = sc
+        return scores
+
     def _base_logits(self, node: BPState) -> dict[int, float]:
         """Pure base model logits (completely blind to user private tiers/variants)."""
         i = node.sequence - 1
         rule = BP_RULES[i]
-        s, k = rule.target_side, rule.action_code
+        s = rule.target_side
         remaining: list[list[int]] = []
         chosen: list[list[int]] = []
         banned: list[list[int]] = []
@@ -179,27 +213,7 @@ class PersonalizedEvaluator:
             remaining.append([a for a in self.box[team] if not used & (1 << (a % SLOT_STRIDE))])
             chosen.append(list(slots(mask_of(node, team), team)))
             banned.append(list(slots(mask_of(node, team, False), team)))
-        groups = chosen + banned + [remaining[1]]
-        rows = [self.base[i]]
-        for j, group in enumerate(groups, 5):
-            for slot in group:
-                row = self.ctx_hash.get(feature_key(f"c:{j}:{k}/{self.ids[slot]}"))
-                if row is not None:
-                    rows.append(row)
-        other = [{self.ids[a] for a in group} for group in (remaining[1], chosen[1], banned[1])]
-        shared = self.data["shared"][8 * k : 8 * k + 3]
-        scores: dict[int, float] = {}
-        for a in remaining[0]:
-            if self.ids[a] >= 900000:
-                scores[a] = -10.0
-                continue
-            idx = self.index[a]
-            if idx is not None:
-                score = sum(row[idx] for row in rows)
-            else:
-                score = -0.25 if feature_key(f"r:hero:{self.ids[a]}") in self.rel_hash else -0.65
-            scores[a] = score + sum(v for v, heroes in zip(shared, other) if self.ids[a] in heroes)
-        return scores
+        return self._latent_step_scores(i, remaining[0], chosen + banned + [remaining[1]])
 
     def logits(self, node: BPState) -> dict[int, float]:
         """Return base model logits — strictly preserves opponent perception of bait heroes."""
@@ -412,26 +426,15 @@ class PersonalizedEvaluator:
                 }
                 for a in bait_slots
             ]
-        # Build proxy ban logits using the base weights row for that ban step.
+        # Build proxy ban logits using the latent bottleneck network for that ban step.
         i = ban_seq - 1
-        r = BP_RULES[i]
-        k = r.action_code
         chosen_own = list(slots(mask_of(node, self.own_side), self.own_side))
         banned_own = list(slots(mask_of(node, self.own_side, False), self.own_side))
         chosen_en = list(slots(mask_of(node, 1 - self.own_side), 1 - self.own_side))
         banned_en = list(slots(mask_of(node, 1 - self.own_side, False), 1 - self.own_side))
         used_en = mask_of(node, 1 - self.own_side) | mask_of(node, 1 - self.own_side, False)
         rem_en = [a for a in self.box[1 - self.own_side] if not used_en & (1 << (a % SLOT_STRIDE))]
-        rows = [self.base[i]]
-        for j, group in enumerate([chosen_own, chosen_en, banned_own, banned_en, rem_en], 5):
-            for slot in group:
-                row = self.ctx_hash.get(feature_key(f"c:{j}:{k}/{self.ids[slot]}"))
-                if row is not None:
-                    rows.append(row)
-        scores = {}
-        for a in available_own:
-            idx = self.index[a]
-            scores[a] = sum(row[idx] for row in rows) if idx is not None else 0.0
+        scores = self._latent_step_scores(i, available_own, [chosen_own, chosen_en, banned_own, banned_en, rem_en])
 
         ordered = sorted(available_own, key=lambda a: (-scores[a], a))
         rank_map = {a: idx + 1 for idx, a in enumerate(ordered)}
