@@ -1,7 +1,7 @@
-"""Build a portable, no-console Windows desktop .exe bundle and release ZIP.
+"""Build a portable, zero-.NET Windows desktop .exe bundle and release ZIP.
 
-Includes bundled hero portraits in assets/portraits/ while strictly excluding
-user_data/ so personal profiles and credentials stay out of the bundle.
+Uses Windows built-in Edge/Chrome --app= slim sidebar mode (zero pythonnet /
+Python.Runtime.dll / Zone.Identifier issues) and strictly excludes user_data/.
 """
 
 from __future__ import annotations
@@ -18,6 +18,18 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 APP_NAME = "OpenBPAssistant"
 ZIP_NAME = "OpenBPAssistant-Windows-x64.zip"
+FALLBACK_CMD_NAME = "网页模式启动(备用).cmd"
+
+
+def _write_fallback_cmd(bundle_dir: Path) -> None:
+    content = (
+        "@echo off\r\n"
+        "chcp 65001 >nul\r\n"
+        "cd /d \"%~dp0\"\r\n"
+        "echo 正在以网页模式启动 Open BP Assistant...\r\n"
+        "start \"\" \"%~dp0OpenBPAssistant.exe\" --web\r\n"
+    )
+    (bundle_dir / FALLBACK_CMD_NAME).write_bytes(content.encode("utf-8"))
 
 
 def _package_zip(bundle_dir: Path, zip_path: Path) -> tuple[int, str]:
@@ -43,7 +55,7 @@ def main() -> int:
         try:
             import PyInstaller  # noqa: F401
         except ImportError:
-            print("PyInstaller is not installed. Run: python -m pip install pyinstaller pywebview")
+            print("PyInstaller is not installed. Run: python -m pip install pyinstaller")
             return 1
 
     dist_dir = ROOT / "dist"
@@ -72,20 +84,14 @@ def main() -> int:
         f"{ROOT / 'knowledge_pack'}{sep}knowledge_pack",
         "--add-data",
         f"{ROOT / 'assets' / 'portraits'}{sep}assets/portraits",
-        "--collect-all",
+        "--exclude-module",
         "webview",
-        "--collect-all",
+        "--exclude-module",
         "pythonnet",
-        "--collect-all",
+        "--exclude-module",
         "clr_loader",
-        "--hidden-import",
-        "bottle",
-        "--hidden-import",
-        "proxy_tools",
-        "--hidden-import",
-        "cffi",
-        "--hidden-import",
-        "_cffi_backend",
+        "--exclude-module",
+        "clr",
         "--distpath",
         str(dist_dir),
         "--workpath",
@@ -104,6 +110,8 @@ def main() -> int:
         print(f"ERROR: Refusing to package user_data inside {bundle_dir}")
         return 1
 
+    _write_fallback_cmd(bundle_dir)
+
     with tempfile.TemporaryDirectory() as tmp:
         report_file = Path(tmp) / "self_test.json"
         print(f"Running frozen self-test: {exe_path} --self-test")
@@ -118,6 +126,17 @@ def main() -> int:
             return 1
 
     file_count, sha = _package_zip(bundle_dir, zip_path)
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        names = zf.namelist()
+        bad_dotnet = [n for n in names if "python.runtime.dll" in n.lower() or "webview2loader.dll" in n.lower()]
+        bad_user = [n for n in names if "user_data" in n.lower()]
+        if bad_dotnet:
+            print(f"ERROR: Unexpected .NET/WebView2 DLLs in ZIP: {bad_dotnet}")
+            return 1
+        if bad_user:
+            print(f"ERROR: Unexpected user_data files in ZIP: {bad_user}")
+            return 1
+
     size_mb = zip_path.stat().st_size / (1024 * 1024)
     print(f"Built portable desktop app: {exe_path}")
     print(f"Packaged release ZIP: {zip_path} ({file_count} files, {size_mb:.2f} MB, SHA256={sha})")

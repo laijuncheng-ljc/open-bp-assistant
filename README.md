@@ -21,9 +21,9 @@
 1. 打开 [Releases 页面](https://github.com/laijuncheng-ljc/open-bp-assistant/releases/latest)。
 2. 下载 **`OpenBPAssistant-Windows-x64.zip`**。
 3. **完整解压**到一个文件夹（不要直接在压缩包里双击运行）。
-4. 双击里面的 **`OpenBPAssistant.exe`** 即可启动桌面侧边栏。
+4. 双击里面的 **`OpenBPAssistant.exe`** 即可启动桌面侧边栏（使用系统自带 Edge / Chrome 独立小窗，零 Python / 零 `.NET` 依赖）。
 
-> 首次打开若弹出 Windows Defender SmartScreen 提示，点「**更多信息**」→「**仍要运行**」即可。
+> 首次打开若弹出 Windows Defender SmartScreen 提示，点「**更多信息**」→「**仍要运行**」即可。如遇特殊情况无法弹出小窗，可改用同目录下的 **`网页模式启动(备用).cmd`**。
 
 ---
 
@@ -31,12 +31,12 @@
 
 1. **下载并解压**：点本页面右上角绿色 **`Code`** → **`Download ZIP`**，然后**完整解压**到任意文件夹（不要在压缩包里直接运行）；会用 Git 的也可以 `git clone https://github.com/laijuncheng-ljc/open-bp-assistant.git`。
 2. **安装 Python 3.11+**：前往 [python.org/downloads](https://www.python.org/downloads/) 下载安装，安装界面底部**务必勾选 `Add python.exe to PATH`**。
-3. **一键安装依赖（仅首次）**：双击根目录的 **`首次安装依赖.cmd`**（自动使用阿里云/清华国内镜像源安装 `pillow`、`numpy`、`pywebview`，不用手敲命令）。
+3. **一键安装依赖（仅首次）**：双击根目录的 **`首次安装依赖.cmd`**（自动使用阿里云/清华国内镜像源安装 `pillow`、`numpy`，不用手敲命令）。
 4. **启动助手**：
    - **桌面侧边栏（推荐）**：双击 **`启动开源BP助手.cmd`**。
    - **网页模式（备用）**：双击 **`scripts\start_open_bp.cmd`**，然后浏览器打开 `http://127.0.0.1:8790`。
 
-> 也可在命令行（仓库根目录）手动安装：`pip install -i https://mirrors.aliyun.com/pypi/simple/ pillow numpy pywebview`，再运行 `set PYTHONPATH=src && python -m open_bp.cli desktop`。
+> 也可在命令行（仓库根目录）手动安装：`pip install -i https://mirrors.aliyun.com/pypi/simple/ pillow numpy`，再运行 `set PYTHONPATH=src && python -m open_bp.cli desktop`。
 
 ---
 
@@ -51,7 +51,7 @@
 ## 常见问题
 
 - **提示“未检测到 Python”**：重新运行 Python 安装包，确保勾选 **`Add python.exe to PATH`**；或直接使用方式一的绿色 `.exe` 版。
-- **双击 `OpenBPAssistant.exe` 无反应或报错**：确认已将整个压缩包**完整解压**（不要只拖出 `.exe`），必要时改用方式二的网页模式 `scripts\start_open_bp.cmd`。
+- **双击 `OpenBPAssistant.exe` 无反应、黑屏或报错**：确认已将整个压缩包**完整解压**（不要只拖出 `.exe`），并请使用 **v1.0.1 及以上版本**（已彻底移除 `.NET` / `Python.Runtime.dll` 依赖，改为系统自带 Edge 独立小窗）；必要时直接双击 `网页模式启动(备用).cmd`（源码版用 `scripts\start_open_bp.cmd`）。
 - **截屏识别不到或报错**：确认游戏窗口处于可见状态、未最小化且未被其他窗口挡住；可先点「标框」预览检查识别框。
 - **个人配置与皮肤保存在哪？**：内置头像在 `assets/portraits/`；个人盒子、装备、快照、API 密钥与右键校准的皮肤模板均只保存在本机 `user_data/` 目录（不会覆盖内置头像，已在 `.gitignore` 忽略）。
 

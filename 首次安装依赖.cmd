@@ -23,16 +23,16 @@ if errorlevel 1 (
 
 python --version
 echo.
-echo [1/2] 正在通过阿里云国内镜像源安装依赖 (pillow numpy pywebview)...
-python -m pip install --upgrade -i https://mirrors.aliyun.com/pypi/simple/ --trusted-host mirrors.aliyun.com pillow numpy pywebview
+echo [1/2] 正在通过阿里云国内镜像源安装依赖 (pillow numpy)...
+python -m pip install --upgrade -i https://mirrors.aliyun.com/pypi/simple/ --trusted-host mirrors.aliyun.com pillow numpy
 if errorlevel 1 (
   echo.
   echo [提示] 阿里云镜像源失败，正在尝试清华镜像源...
-  python -m pip install --upgrade -i https://pypi.tuna.tsinghua.edu.cn/simple --trusted-host pypi.tuna.tsinghua.edu.cn pillow numpy pywebview
+  python -m pip install --upgrade -i https://pypi.tuna.tsinghua.edu.cn/simple --trusted-host pypi.tuna.tsinghua.edu.cn pillow numpy
   if errorlevel 1 (
     echo.
     echo [提示] 清华镜像源失败，正在尝试官方源...
-    python -m pip install --upgrade pillow numpy pywebview
+    python -m pip install --upgrade pillow numpy
     if errorlevel 1 (
       echo.
       echo [错误] 依赖安装失败，请检查网络连接后重试。

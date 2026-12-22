@@ -130,6 +130,37 @@ class TestHttpApi(unittest.TestCase):
             self.assertTrue((user_tpl_dir / "37_skin1.png").is_file())
             self.assertFalse((user_tpl_dir / "37.png").exists())
 
+    def test_ui_ready_and_windows_edge_app_launch(self) -> None:
+        import sys
+        from unittest import mock
+
+        from open_bp import desktop
+
+        self.assertFalse(self.ctx.ui_ready.is_set())
+        boot = self._get("/api/bootstrap")
+        self.assertEqual(boot["pack"]["pack_id"], "open-bp-pack")
+        self.assertTrue(self.ctx.ui_ready.is_set())
+
+        args = desktop._edge_app_args(
+            r"C:\Edge\msedge.exe",
+            "http://127.0.0.1:8790/",
+            r"C:\tmp\profile",
+            100,
+            50,
+            380,
+            720,
+        )
+        self.assertIn("--app=http://127.0.0.1:8790/", args)
+        self.assertIn("--proxy-bypass-list=127.0.0.1;localhost", args)
+
+        with mock.patch.object(sys, "platform", "win32"), mock.patch.object(
+            desktop, "_launch_edge_app_or_browser", return_value=0
+        ) as launch_mock:
+            # Ensure launch_desktop never imports webview/clr on Windows by default
+            rc = desktop.launch_desktop(data_dir=self._tmp.name)
+            self.assertEqual(rc, 0)
+            launch_mock.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

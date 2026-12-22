@@ -104,6 +104,7 @@ class AppContext:
             builtin_dir=default_portraits_dir(self.pack.pack_dir),
         )
         self.lock = threading.Lock()
+        self.ui_ready = threading.Event()
         self._drills_cache: dict[str, dict[str, Any]] = {}
         self.desktop_mode: bool = False
         self.window_controller: Any = None
@@ -173,6 +174,7 @@ def make_handler(ctx: AppContext):
                     return
 
                 if path == "/api/bootstrap":
+                    ctx.ui_ready.set()
                     with ctx.lock:
                         profile = ctx.store.load()
                         layout = RoiLayout.load(ctx.layout_path)

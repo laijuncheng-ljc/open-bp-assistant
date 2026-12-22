@@ -33,15 +33,15 @@ def _run_self_test(report_path: str) -> int:
         "template_count": 0,
         "portrait_ok": False,
         "solve_ok": False,
-        "webview_ok": False,
+        "edge_or_chrome_ok": False,
     }
     try:
-        try:
-            import webview  # noqa: F401
+        from open_bp.desktop import _find_edge_or_chrome
 
-            report["webview_ok"] = True
-        except Exception as exc:
-            report["webview_error"] = repr(exc)
+        browser_exe = _find_edge_or_chrome()
+        report["edge_or_chrome_ok"] = bool(browser_exe)
+        if browser_exe:
+            report["browser_exe"] = browser_exe
 
         with tempfile.TemporaryDirectory() as tmp_dir:
             server, ctx = create_server(host="127.0.0.1", port=0, data_dir=tmp_dir)
@@ -95,7 +95,7 @@ def _run_self_test(report_path: str) -> int:
             and report.get("vision_available")
             and report["portrait_ok"]
             and report["solve_ok"]
-            and report["webview_ok"]
+            and report["edge_or_chrome_ok"]
         )
     except Exception as exc:
         report["error"] = repr(exc)
@@ -104,7 +104,32 @@ def _run_self_test(report_path: str) -> int:
     return 0 if report["ok"] else 1
 
 
+def _run_web_mode() -> int:
+    import webbrowser
+
+    from open_bp.server import create_server
+
+    try:
+        server, _ = create_server(host="127.0.0.1", port=8790)
+    except OSError:
+        server, _ = create_server(host="127.0.0.1", port=0)
+    port = server.server_address[1]
+    url = f"http://127.0.0.1:{port}/"
+    webbrowser.open(url)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.shutdown()
+        server.server_close()
+    return 0
+
+
 if __name__ == "__main__":
-    if len(sys.argv) >= 3 and sys.argv[1] == "--self-test":
-        raise SystemExit(_run_self_test(sys.argv[2]))
-    raise SystemExit(launch_desktop())
+    args = sys.argv[1:]
+    if len(args) >= 2 and args[0] == "--self-test":
+        raise SystemExit(_run_self_test(args[1]))
+    if "--web" in args:
+        raise SystemExit(_run_web_mode())
+    raise SystemExit(launch_desktop(use_pywebview=("--pywebview" in args)))

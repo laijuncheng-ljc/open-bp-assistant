@@ -24,7 +24,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install pillow numpy pywebview pyinstaller
+          python -m pip install pillow numpy pyinstaller
 
       - name: Audit and run unit tests
         env:
@@ -60,10 +60,12 @@ jobs:
 
           #### 使用方法
           1. 下载下方 **`OpenBPAssistant-Windows-x64.zip`** 并**完整解压**。
-          2. 双击解压目录里的 **`OpenBPAssistant.exe`** 启动桌面侧边栏。
+          2. 双击解压目录里的 **`OpenBPAssistant.exe`** 启动桌面侧边栏（使用系统自带 Edge/Chrome 独立小窗，零 Python / 零 `.NET` 依赖）。
           3. 首次打开若弹出 Windows SmartScreen 提示，点击「更多信息」→「仍要运行」。
+          4. 若遇特殊情况小窗未显示，可改双击同目录 **`网页模式启动(备用).cmd`**。
 
-          #### 包含内容
+          #### 本版修复 / 包含内容
+          - 彻底移除 `pywebview` / `pythonnet` / `Python.Runtime.dll` 依赖，解决下载压缩包后黑屏及 `Python.Runtime.Loader.Initialize` 报错。
           - 内置 275 张英雄头像，开箱即显示并支持截屏识图。
           - 基础 / 进阶双建议、15 人盒子与四档偏好、装备与 11 种附魔、配置导入导出。
           - 纯本地运行（不包含任何个人配置或密钥）。
