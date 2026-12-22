@@ -313,10 +313,22 @@ textarea { width: 100%; resize: vertical; font-family: inherit; }
   padding: 0;
 }
 .mini-link:hover { text-decoration: underline; }
-.mini-link.active-fix {
+.mini-link.active-fix,
+.mini-link.active {
   color: #081519;
   background: var(--warn);
   padding: 1px 5px;
+  border-radius: 4px;
+  text-decoration: none;
+}
+.mini-link.active-lock {
+  color: #071519;
+  background: var(--ally);
+  padding: 1px 5px;
+  border-radius: 4px;
+  text-decoration: none;
+  font-weight: 700;
+}
   border-radius: 4px;
   font-weight: 700;
   text-decoration: none;

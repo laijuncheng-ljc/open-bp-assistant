@@ -300,6 +300,64 @@ vm.runInNewContext(code, sandbox);
   if (calls.some((c) => c.url === '/api/vision/calibrate')) {
     throw new Error('Stamped picked slot MUST NOT auto-save template!');
   }
+
+  // Test sticky current-match lock & set-difference ban inference across subsequent screenshots!
+  const roster1El = doc.getElementById('roster-1');
+  let capturedTiles1 = [];
+  roster1El.querySelectorAll = () => capturedTiles1;
+  Object.defineProperty(roster1El, 'innerHTML', {
+    set(html) {
+      this._html = html;
+      const re = /data-side="(\d+)" data-slot="(\d+)" data-hid="(\d+)"/g;
+      capturedTiles1 = [];
+      let m;
+      while ((m = re.exec(html)) !== null) {
+        capturedTiles1.push({ dataset: { side: m[1], slot: m[2], hid: m[3] } });
+      }
+    },
+    get() { return this._html || ''; }
+  });
+
+  // Reset & capture Turn 1 where Side 1 slot 0 is misrecognized/unmatched; fix it to 99279 and verify Side 1 locks
+  els['btn-reset-steps'].onclick();
+  const s0_clean = sampleBox0.map((h, i) => ({ slot: i, status: 'available', matched: true, hero_id: h }));
+  const s1_t1 = sampleBox1.map((h, i) => i === 0 ? { slot: 0, status: 'available', matched: false, hero_id: 0 } : { slot: i, status: 'available', matched: true, hero_id: h });
+  nextVisionRes = {
+    ok: true, window: { hwnd: 101 }, symmetry_audit: { ok: true },
+    detected_map_id: 13, detected_own_side: 1, inferred_sequence: 1,
+    picked_counts: [0, 0], banned_counts: [0, 0],
+    picked_heroes: { '0': [], '1': [] },
+    sides: { '0': s0_clean, '1': s1_t1 },
+    raw_base64: 'data:image/png;base64,DDDD',
+  };
+  await els['btn-oneclick-capture'].onclick();
+  // Lock both sides via fix on Side 1 slot 0 -> hero 99279 (already in sampleBox1[0], excluded by unmatched)
+  capturedTiles1[0].onclick();
+  const pick99279 = fixOptions.find((o) => Number(o.dataset.pickHid) === 99279);
+  if (!pick99279) throw new Error('Expected 99279 in fix options');
+  await pick99279.onclick();
+
+  // Turn 3 screenshot: sampleBox1[0] (99279) is now banned under red stamp, and slot 1 is unmatched!
+  const s1_t3 = sampleBox1.map((h, i) => {
+    if (i === 1) return { slot: 1, status: 'available', matched: false, hero_id: 0 };
+    if (i === 14) return { slot: 14, status: 'banned', matched: false, hero_id: 0 };
+    return { slot: i, status: 'available', matched: true, hero_id: h };
+  });
+  calls.length = 0;
+  nextVisionRes = {
+    ok: true, window: { hwnd: 101 }, symmetry_audit: { ok: true },
+    detected_map_id: 13, detected_own_side: 1, inferred_sequence: 3,
+    picked_counts: [0, 0], banned_counts: [0, 1],
+    picked_heroes: { '0': [], '1': [] },
+    sides: { '0': s0_clean, '1': s1_t3 },
+    raw_base64: 'data:image/png;base64,EEEE',
+  };
+  await els['btn-oneclick-capture'].onclick();
+  const solveCall = calls.find((c) => c.url === '/api/solve');
+  if (!solveCall) throw new Error('Expected /api/solve on Turn 3 locked screenshot');
+  const box1After = solveCall.body.state.boxes[1];
+  if (!box1After.includes(99279)) throw new Error('Locked roster lost manually fixed hero 99279!');
+  if (box1After.some((h) => h >= 900000)) throw new Error('Locked roster should NOT contain anonymous placeholders: ' + JSON.stringify(box1After));
   console.log('NODE_HARNESS_OK');
 })().catch((e) => { console.error(e); process.exit(1); });
 """

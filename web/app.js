@@ -21,7 +21,121 @@
   let pendingAutoSaveReason = null;
   let currentVisionFrameId = 0;
   let draftSlotOrigins = [Array(15).fill(null), Array(15).fill(null)];
+  const CURRENT_MATCH_KEY = 'open_bp_current_match_v1';
+  let heartbeatStarted = false;
+  let matchRosterMemory = [
+    { locked: false, ids: [], fixedRawSlots: {} },
+    { locked: false, ids: [], fixedRawSlots: {} },
+  ];
   const capturedSideCache = { 0: { ids: null, hits: 0 }, 1: { ids: null, hits: 0 } };
+
+  function startDesktopHeartbeat() {
+    if (heartbeatStarted) return;
+    heartbeatStarted = true;
+    const ping = () => {
+      try {
+        fetch('/api/ping', { cache: 'no-store' }).catch(() => {});
+      } catch {
+        // Ignore transient network errors during shutdown/reload.
+      }
+    };
+    if (typeof setInterval === 'function') {
+      setInterval(ping, 3000);
+    }
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('pagehide', () => {
+        try {
+          if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+            navigator.sendBeacon('/api/desktop/bye', '');
+          }
+        } catch {
+          // Ignore beacon errors.
+        }
+      });
+    }
+  }
+
+  function resetMatchRosterMemory(side = null) {
+    const empty = () => ({ locked: false, ids: [], fixedRawSlots: {} });
+    if (side === 0 || side === 1) {
+      matchRosterMemory[side] = empty();
+    } else {
+      matchRosterMemory = [empty(), empty()];
+    }
+    renderLockMatchButton();
+  }
+
+  function renderLockMatchButton() {
+    const btn = $('btn-lock-match');
+    if (!btn) return;
+    const anyLocked = Boolean((matchRosterMemory[0] && matchRosterMemory[0].locked) || (matchRosterMemory[1] && matchRosterMemory[1].locked));
+    const bothLocked = Boolean(matchRosterMemory[0] && matchRosterMemory[0].locked && matchRosterMemory[1] && matchRosterMemory[1].locked);
+    btn.classList.toggle('active-lock', anyLocked);
+    btn.textContent = bothLocked ? '已锁本局' : (anyLocked ? '半锁本局' : '锁本局');
+    btn.title = anyLocked
+      ? '已锁定当前对局盒子：后续截屏保留手动纠错并自动反推被禁英雄，点击解锁'
+      : '锁定当前双方15人盒子，后续截屏只更新禁选不改英雄';
+  }
+
+  function persistCurrentMatch() {
+    try {
+      if (typeof localStorage === 'undefined' || !draftState) return;
+      const anyLocked = Boolean(matchRosterMemory[0].locked || matchRosterMemory[1].locked);
+      if (!anyLocked && !(draftState.steps && draftState.steps.length)) {
+        localStorage.removeItem(CURRENT_MATCH_KEY);
+        return;
+      }
+      localStorage.setItem(CURRENT_MATCH_KEY, JSON.stringify({
+        draftState,
+        matchRosterMemory,
+        savedAt: Date.now(),
+      }));
+    } catch {
+      // Ignore storage quota/privacy errors.
+    }
+  }
+
+  function restoreCurrentMatch() {
+    try {
+      if (typeof localStorage === 'undefined') return false;
+      const raw = localStorage.getItem(CURRENT_MATCH_KEY);
+      if (!raw) return false;
+      const saved = JSON.parse(raw);
+      if (!saved || !saved.draftState || !Array.isArray(saved.draftState.boxes) || saved.draftState.boxes.length !== 2) {
+        return false;
+      }
+      const b0 = saved.draftState.boxes[0];
+      const b1 = saved.draftState.boxes[1];
+      if (!Array.isArray(b0) || b0.length !== 15 || !Array.isArray(b1) || b1.length !== 15) return false;
+      draftState = {
+        map: Number(saved.draftState.map) || Number(Object.keys(boot.catalog.maps)[0]),
+        side: saved.draftState.side === 1 ? 1 : 0,
+        boxes: [b0.map(Number), b1.map(Number)],
+        steps: Array.isArray(saved.draftState.steps) ? saved.draftState.steps.map((a) => (Array.isArray(a) ? a.map(Number) : [])) : [],
+      };
+      if (Array.isArray(saved.matchRosterMemory) && saved.matchRosterMemory.length === 2) {
+        matchRosterMemory = [0, 1].map((i) => {
+          const m = saved.matchRosterMemory[i] || {};
+          return {
+            locked: Boolean(m.locked && Array.isArray(m.ids) && m.ids.length === 15),
+            ids: Array.isArray(m.ids) ? m.ids.map(Number).slice(0, 15) : [],
+            fixedRawSlots: m.fixedRawSlots && typeof m.fixedRawSlots === 'object' ? { ...m.fixedRawSlots } : {},
+          };
+        });
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function clearPersistedMatch() {
+    try {
+      if (typeof localStorage !== 'undefined') localStorage.removeItem(CURRENT_MATCH_KEY);
+    } catch {
+      // Ignore storage errors.
+    }
+  }
 
   const QUICK_GEAR_BRUSH_IDS = [
     'enchant_breeze', 'enchant_clock', 'enchant_full_moon', 'enchant_rough_sea',
@@ -422,6 +536,14 @@
           }
         }
       });
+      // Lock this side's corrected 15-hero roster for the remainder of the current match.
+      matchRosterMemory[side].ids = draftState.boxes[side].slice();
+      matchRosterMemory[side].locked = true;
+      if (origin && Number.isInteger(origin.rawSlot) && origin.rawSlot >= 0 && origin.rawSlot < 15) {
+        matchRosterMemory[side].fixedRawSlots[String(origin.rawSlot)] = newHid;
+      }
+      renderLockMatchButton();
+      persistCurrentMatch();
     }
     $('fix-dialog').close();
     renderDraft();
@@ -447,14 +569,14 @@
         if (cal.ok) {
           templateSet = new Set((cal.templates || []).map(Number));
           $('vision-status').textContent = `本机模板 ${cal.templates.length} 个`;
-          toast(`已换为 ${heroName(newHid)}（已按原图第 ${origin.rawSlot + 1} 格记住皮肤）`);
+          toast(`已换为 ${heroName(newHid)}（已记皮肤并锁定本局，再次截屏不会改掉）`);
           return;
         }
       } catch {
         // Ignore background skin-save failure; board fix already succeeded.
       }
     }
-    toast(`已换为 ${heroName(newHid)}（仅修正本局阵容）`);
+    toast(`已换为 ${heroName(newHid)}（已锁定本局，再次截屏不会改掉）`);
   }
 
   function renderStrip(modeKey, label, subLabel, item, ownPicked) {
@@ -1284,6 +1406,9 @@
       steps: s0 ? s0.steps.slice(0, 2) : [],
     };
     resetSlotOrigins();
+    restoreCurrentMatch();
+    renderLockMatchButton();
+    startDesktopHeartbeat();
 
     renderTopStatus();
     renderDraft();
@@ -1311,8 +1436,29 @@
     };
 
     // Events - draft
-    $('draft-map').onchange = (e) => { draftState.map = Number(e.target.value); runSolve(); };
-    $('draft-side').onchange = (e) => { draftState.side = Number(e.target.value); renderDraft(); runSolve(); };
+    $('draft-map').onchange = (e) => { draftState.map = Number(e.target.value); persistCurrentMatch(); runSolve(); };
+    $('draft-side').onchange = (e) => { draftState.side = Number(e.target.value); persistCurrentMatch(); renderDraft(); runSolve(); };
+    if ($('btn-lock-match')) {
+      $('btn-lock-match').onclick = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const anyLocked = Boolean(matchRosterMemory[0].locked || matchRosterMemory[1].locked);
+        if (anyLocked) {
+          resetMatchRosterMemory();
+          persistCurrentMatch();
+          toast('已解锁本局盒子：下次截屏将重新识别双方阵容');
+        } else {
+          matchRosterMemory = [0, 1].map((sIdx) => ({
+            locked: true,
+            ids: (draftState.boxes[sIdx] || []).slice(0, 15),
+            fixedRawSlots: {},
+          }));
+          renderLockMatchButton();
+          persistCurrentMatch();
+          toast('已锁定当前双方 15 人盒子：后续截屏保留纠错并自动反推被禁英雄');
+        }
+      };
+    }
     $('btn-sync-own-box').onclick = (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -1329,11 +1475,14 @@
       }
       draftState.boxes[draftState.side] = validOwn;
       resetSlotOrigins(draftState.side);
+      matchRosterMemory[draftState.side] = { locked: true, ids: validOwn.slice(), fixedRawSlots: {} };
       draftState.steps = [];
       pendingTargets = [];
+      renderLockMatchButton();
+      persistCurrentMatch();
       renderDraft();
       runSolve();
-      toast('已导入我的配置盒子');
+      toast('已导入我的 15 人盒子并锁定本局');
     };
     $('btn-load-sample').onclick = (e) => {
       e.preventDefault();
@@ -1341,12 +1490,22 @@
       const s = boot.catalog.samples[Math.floor(Math.random() * boot.catalog.samples.length)];
       draftState = { map: s.map, side: s.side, boxes: [s.boxes[0].slice(), s.boxes[1].slice()], steps: s.steps.slice(0, 2) };
       resetSlotOrigins();
+      resetMatchRosterMemory();
+      clearPersistedMatch();
       pendingTargets = [];
       renderDraft();
       runSolve();
     };
-    $('btn-undo-step').onclick = () => { pendingTargets = []; draftState.steps.pop(); renderDraft(); runSolve(); };
-    $('btn-reset-steps').onclick = () => { pendingTargets = []; draftState.steps = []; renderDraft(); runSolve(); };
+    $('btn-undo-step').onclick = () => { pendingTargets = []; draftState.steps.pop(); persistCurrentMatch(); renderDraft(); runSolve(); };
+    $('btn-reset-steps').onclick = () => {
+      pendingTargets = [];
+      draftState.steps = [];
+      resetMatchRosterMemory();
+      clearPersistedMatch();
+      renderDraft();
+      runSolve();
+      toast('已重置禁选并解除本局锁定');
+    };
     $('btn-skip-ban').onclick = () => {
       const r = currentRule();
       if (r && r.action_type === 'Ban') {
@@ -1421,6 +1580,21 @@
       const stagedOrigins = [null, null];
       const pickedForSteps = { 0: [], 1: [] };
       const bannedForSteps = { 0: [], 1: [] };
+      const anyMemLocked = Boolean(matchRosterMemory[0].locked || matchRosterMemory[1].locked);
+
+      // If unlocked and incoming screenshot has <3 hero overlap with prior match on both sides, clear stale memory.
+      if (!anyMemLocked) {
+        let totalOverlap = 0;
+        ['0', '1'].forEach((sKey) => {
+          const sIdx = Number(sKey);
+          const prevSet = new Set((draftState.boxes[sIdx] || []).filter((h) => h > 0 && h < 900000));
+          const slots = (res.sides && res.sides[sKey]) || [];
+          slots.forEach((x) => {
+            if (x && x.matched && prevSet.has(Number(x.hero_id))) totalOverlap += 1;
+          });
+        });
+        if (totalOverlap < 3) resetMatchRosterMemory();
+      }
 
       ['0', '1'].forEach((sKey) => {
         const sIdx = Number(sKey);
@@ -1432,15 +1606,45 @@
         const totalEvidence = matchedAvail.length + rawPickedIds.filter((x) => x > 0).length + pCount + bCount;
 
         if (totalEvidence >= 3) {
+          const mem = matchRosterMemory[sIdx];
+          const isMemLocked = Boolean(mem && mem.locked && Array.isArray(mem.ids) && mem.ids.length === 15);
+          const memIds = isMemLocked ? mem.ids.slice() : null;
+          const memSet = memIds ? new Set(memIds) : null;
+          const fixedMap = (mem && mem.fixedRawSlots) || {};
+          const prevPicked = [];
+          (draftState.steps || []).forEach((arr, rIdx) => {
+            const rule = boot.rules[rIdx];
+            if (rule && rule.target_side === sIdx && rule.action_type === 'Pick') {
+              arr.forEach((h) => { if (h && !prevPicked.includes(h)) prevPicked.push(h); });
+            }
+          });
+
           const unique = [];
           const origins = [];
           const seen = new Set();
           let skinSeq = sIdx === 0 ? 900001 : 910001;
           let banSeq = sIdx === 0 ? 920001 : 925001;
+          const nextRemainingMem = () => (memIds ? memIds.find((h) => !seen.has(h)) : undefined);
 
           // 1. Add already-picked heroes from '上阵英雄' column (stamped in scroll -> origin=null so template never corrupted).
           for (let pi = 0; pi < pCount && unique.length < 15; pi += 1) {
             const phid = rawPickedIds[pi] || 0;
+            if (isMemLocked) {
+              let chosen = 0;
+              if (phid > 0 && memSet.has(phid) && !seen.has(phid)) {
+                chosen = phid;
+              } else {
+                const fromPrev = prevPicked.find((h) => memSet.has(h) && !seen.has(h));
+                chosen = fromPrev || nextRemainingMem() || 0;
+              }
+              if (chosen > 0) {
+                seen.add(chosen);
+                unique.push(chosen);
+                origins.push(null);
+                pickedForSteps[sIdx].push(chosen);
+                continue;
+              }
+            }
             if (phid > 0 && !seen.has(phid)) {
               seen.add(phid);
               unique.push(phid);
@@ -1464,6 +1668,28 @@
             if (!x || x.status === 'banned' || x.status === 'picked') continue;
             const rawSlot = Number.isInteger(Number(x.slot)) ? Number(x.slot) : rawIdx;
             const hid = Number(x.hero_id || 0);
+            if (isMemLocked) {
+              const pinnedHid = Number(fixedMap[String(rawSlot)] || 0);
+              let chosen = 0;
+              if (x.matched && hid > 0 && memSet.has(hid) && !seen.has(hid)) {
+                chosen = hid;
+              } else if (pinnedHid > 0 && memSet.has(pinnedHid) && !seen.has(pinnedHid)) {
+                chosen = pinnedHid;
+              } else if (x.matched && hid > 0 && !seen.has(hid)) {
+                // Unknown hero from fresh vision on a locked side: defer to remaining locked heroes below.
+                chosen = 0;
+              }
+              if (chosen > 0) {
+                seen.add(chosen);
+                unique.push(chosen);
+                origins.push({ frameId: currentVisionFrameId, rawSlot, cleanAvailable: true });
+                continue;
+              }
+              // Remember this rawSlot origin so we can backfill from remaining memIds below without losing calibration.
+              unique.push(0);
+              origins.push({ frameId: currentVisionFrameId, rawSlot, cleanAvailable: true });
+              continue;
+            }
             if (x.matched && hid > 0 && !seen.has(hid)) {
               seen.add(hid);
               unique.push(hid);
@@ -1477,8 +1703,33 @@
             }
           }
 
+          // 2b. Backfill any unresolved available placeholders from the locked 15-hero roster.
+          if (isMemLocked) {
+            for (let i = 0; i < unique.length; i += 1) {
+              if (unique[i] === 0) {
+                const rem = nextRemainingMem();
+                if (rem !== undefined) {
+                  seen.add(rem);
+                  unique[i] = rem;
+                } else {
+                  while (seen.has(skinSeq)) skinSeq += 1;
+                  seen.add(skinSeq);
+                  unique[i] = skinSeq;
+                  skinSeq += 1;
+                }
+              }
+            }
+          }
+
           // 3. Synthetic padding if fewer available slots were detected than targetAvailTotal (unknown origin -> null).
           while (unique.length < targetAvailTotal) {
+            const rem = isMemLocked ? nextRemainingMem() : undefined;
+            if (rem !== undefined) {
+              seen.add(rem);
+              unique.push(rem);
+              origins.push(null);
+              continue;
+            }
             while (seen.has(skinSeq)) skinSeq += 1;
             seen.add(skinSeq);
             unique.push(skinSeq);
@@ -1486,8 +1737,16 @@
             skinSeq += 1;
           }
 
-          // 4. Stamped banned slots (origin -> null so red '禁用' stamp is never saved as a hero template).
+          // 4. Stamped banned slots: when roster is locked, infer EXACT banned heroes by set-difference!
           while (unique.length < 15) {
+            const rem = isMemLocked ? nextRemainingMem() : undefined;
+            if (rem !== undefined) {
+              seen.add(rem);
+              unique.push(rem);
+              origins.push(null);
+              bannedForSteps[sIdx].push(rem);
+              continue;
+            }
             while (seen.has(banSeq)) banSeq += 1;
             seen.add(banSeq);
             unique.push(banSeq);
@@ -1567,11 +1826,14 @@
       const sideTxt = draftState.side === 0 ? '先手' : '后手';
       const stepTxt = `第${draftState.steps.length + 1}手`;
       const symBadge = sym.ok ? ' · ✓对称校验' : '';
-      const msg = `${mapTxt} · ${sideTxt}${stepTxt}（左${h0}/15·右${h1}/15${symBadge}）`;
+      const lockBadge = (matchRosterMemory[0].locked || matchRosterMemory[1].locked) ? ' · 已锁本局' : '';
+      const msg = `${mapTxt} · ${sideTxt}${stepTxt}（左${h0}/15·右${h1}/15${symBadge}${lockBadge}）`;
       $('vision-result').textContent = msg;
       $('vision-live-text').textContent = msg;
       $('vision-live-bar').hidden = false;
       toast(msg);
+      persistCurrentMatch();
+      renderLockMatchButton();
       renderDraft();
       return true;
     }

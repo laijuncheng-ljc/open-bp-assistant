@@ -206,7 +206,7 @@ def _launch_edge_app_or_browser(
     h: int,
     on_top: bool,
     controller: _WindowController,
-    ui_ready: threading.Event,
+    ctx: Any,
 ) -> int:
     import logging
     import webbrowser
@@ -226,7 +226,6 @@ def _launch_edge_app_or_browser(
     try:
         args = _edge_app_args(exe, url, profile_dir, x, y, w, h)
         logger.info("Launching native app sidebar: %s", args)
-        t0 = time.monotonic()
         proc = subprocess.Popen(args)
         controller.bind(lambda flag: _win32_set_topmost_by_title(APP_TITLE, flag))
 
@@ -241,11 +240,26 @@ def _launch_edge_app_or_browser(
             threading.Thread(target=_pin_when_ready, name="open-bp-topmost", daemon=True).start()
 
         proc.wait()
-        # Guard against Edge single-instance handoff where the stub exits fast while the window stays open.
-        if time.monotonic() - t0 < 2.0 and ui_ready.wait(timeout=4.0):
-            logger.info("Detected Edge single-instance handoff; keeping server alive while '%s' window exists", APP_TITLE)
-            while _win32_find_window_by_title(APP_TITLE) is not None:
-                time.sleep(1.0)
+        # Edge/Chrome may exit the launcher process immediately when handing off to an existing instance
+        # or restarting its renderer. Keep the local backend alive via F5-safe frontend heartbeat!
+        wait_deadline = time.monotonic() + 15.0
+        while not ctx.ui_ready.is_set() and time.monotonic() < wait_deadline:
+            bye_at = getattr(ctx, "client_bye_at", None)
+            if bye_at is not None and (time.monotonic() - bye_at) >= 2.5:
+                return 0
+            time.sleep(0.2)
+        if ctx.ui_ready.is_set():
+            logger.info("Keeping backend alive via frontend heartbeat (url=%s)", url)
+            while True:
+                now = time.monotonic()
+                bye_at = getattr(ctx, "client_bye_at", None)
+                if bye_at is not None and (now - bye_at) >= 2.5:
+                    logger.info("Client closed gracefully (bye received); shutting down.")
+                    break
+                if (now - float(getattr(ctx, "last_client_seen", now))) >= 15.0:
+                    logger.info("Client heartbeat timed out (15s); shutting down.")
+                    break
+                time.sleep(0.5)
         return 0
     finally:
         shutil.rmtree(profile_dir, ignore_errors=True)
@@ -289,7 +303,7 @@ def launch_desktop(
         # On Windows, use native Edge/Chrome --app= sidebar by default: zero .NET/pythonnet/Zone.Identifier
         # DLL errors and zero blank WebView2/mshtml windows.
         if sys.platform == "win32" and not use_pywebview:
-            return _launch_edge_app_or_browser(url, x, y, w, h, on_top, controller, ctx.ui_ready)
+            return _launch_edge_app_or_browser(url, x, y, w, h, on_top, controller, ctx)
 
         os.environ.setdefault("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--proxy-bypass-list=127.0.0.1;localhost")
         try:
@@ -361,7 +375,7 @@ def launch_desktop(
                 except Exception as exc:
                     logger.exception("pywebview failed (%r); falling back to Edge/Chrome app mode", exc)
 
-        return _launch_edge_app_or_browser(url, x, y, w, h, on_top, controller, ctx.ui_ready)
+        return _launch_edge_app_or_browser(url, x, y, w, h, on_top, controller, ctx)
     finally:
         server.shutdown()
         server.server_close()

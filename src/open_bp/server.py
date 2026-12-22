@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import mimetypes
 import threading
+import time
 import urllib.parse
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -105,6 +106,8 @@ class AppContext:
         )
         self.lock = threading.Lock()
         self.ui_ready = threading.Event()
+        self.last_client_seen: float = time.monotonic()
+        self.client_bye_at: float | None = None
         self._drills_cache: dict[str, dict[str, Any]] = {}
         self.desktop_mode: bool = False
         self.window_controller: Any = None
@@ -159,7 +162,13 @@ def make_handler(ctx: AppContext):
         def do_GET(self) -> None:  # noqa: N802
             parsed = urllib.parse.urlparse(self.path)
             path = parsed.path
+            ctx.last_client_seen = time.monotonic()
+            ctx.client_bye_at = None
             try:
+                if path == "/api/ping":
+                    self._send_json(HTTPStatus.OK, {"ok": True})
+                    return
+
                 if path == "/api/health":
                     self._send_json(
                         HTTPStatus.OK,
@@ -270,6 +279,16 @@ def make_handler(ctx: AppContext):
             parsed = urllib.parse.urlparse(self.path)
             path = parsed.path
             try:
+                if path == "/api/desktop/bye":
+                    length = int(self.headers.get("Content-Length") or 0)
+                    if length > 0:
+                        self.rfile.read(min(length, 4096))
+                    ctx.client_bye_at = time.monotonic()
+                    self._send_json(HTTPStatus.OK, {"ok": True})
+                    return
+
+                ctx.last_client_seen = time.monotonic()
+                ctx.client_bye_at = None
                 body = self._read_json()
 
                 if path == "/api/profile":

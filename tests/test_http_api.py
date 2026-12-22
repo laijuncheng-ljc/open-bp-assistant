@@ -161,6 +161,59 @@ class TestHttpApi(unittest.TestCase):
             self.assertEqual(rc, 0)
             launch_mock.assert_called_once()
 
+    def test_heartbeat_and_f5_safe_bye_keep_server_alive(self) -> None:
+        import time
+        from unittest import mock
+
+        from open_bp import desktop
+
+        # 1. /api/desktop/bye sets client_bye_at; /api/ping and GET / clear it (F5 reload safety)
+        bye_res = self._post("/api/desktop/bye", {})
+        self.assertTrue(bye_res["ok"])
+        self.assertIsNotNone(self.ctx.client_bye_at)
+
+        ping_res = self._get("/api/ping")
+        self.assertTrue(ping_res["ok"])
+        self.assertIsNone(self.ctx.client_bye_at)
+
+        self._post("/api/desktop/bye", {})
+        self.assertIsNotNone(self.ctx.client_bye_at)
+        with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/", timeout=5) as r:
+            self.assertEqual(r.status, 200)
+        self.assertIsNone(self.ctx.client_bye_at)
+
+        # 2. Fast-exiting Edge launcher stub stays alive while pinging, exits ~2.5s after /api/desktop/bye
+        self.ctx.ui_ready.set()
+        self.ctx.last_client_seen = time.monotonic()
+        self.ctx.client_bye_at = None
+
+        class _FastStubProc:
+            def wait(self) -> int:
+                return 0
+
+        ctrl = desktop._WindowController(initial_on_top=False)
+        t0 = time.monotonic()
+
+        def _client_sim() -> None:
+            time.sleep(0.4)
+            self._get("/api/ping")
+            time.sleep(0.4)
+            self._post("/api/desktop/bye", {})
+
+        sim = threading.Thread(target=_client_sim, daemon=True)
+        sim.start()
+        with mock.patch.object(desktop, "_find_edge_or_chrome", return_value=r"C:\Edge\msedge.exe"), mock.patch.object(
+            desktop.subprocess, "Popen", return_value=_FastStubProc()
+        ):
+            rc = desktop._launch_edge_app_or_browser(
+                f"http://127.0.0.1:{self.port}/", 0, 0, 380, 720, False, ctrl, self.ctx
+            )
+        elapsed = time.monotonic() - t0
+        sim.join(timeout=2)
+        self.assertEqual(rc, 0)
+        self.assertGreaterEqual(elapsed, 2.8)
+        self.assertLess(elapsed, 6.5)
+
 
 if __name__ == "__main__":
     unittest.main()
