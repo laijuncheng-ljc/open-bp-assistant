@@ -1,7 +1,7 @@
 """Build a portable, no-console Windows desktop .exe bundle with PyInstaller.
 
-Strictly excludes user_data/ so the distributed package stays 100% open-source
-compliant (zero copyrighted images, zero personal profiles).
+Includes bundled hero portraits in assets/portraits/ while strictly excluding
+user_data/ so personal profiles and credentials stay out of the bundle.
 """
 
 from __future__ import annotations
@@ -43,6 +43,8 @@ def main() -> int:
         f"{ROOT / 'web'}{sep}web",
         "--add-data",
         f"{ROOT / 'knowledge_pack'}{sep}knowledge_pack",
+        "--add-data",
+        f"{ROOT / 'assets' / 'portraits'}{sep}assets/portraits",
         "--distpath",
         str(dist_dir),
         "--workpath",

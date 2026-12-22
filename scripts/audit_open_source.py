@@ -49,7 +49,13 @@ def main() -> int:
             continue
 
         if path.suffix.lower() in FORBIDDEN_EXTENSIONS:
-            issues.append(f"Unexpected asset/binary file: {rel}")
+            is_builtin_portrait = (
+                rel.parent.as_posix() == "assets/portraits"
+                and path.suffix.lower() == ".png"
+                and path.stem.isdigit()
+            )
+            if not is_builtin_portrait:
+                issues.append(f"Unexpected asset/binary file: {rel}")
         if path.suffix.lower() == ".dat" and rel.as_posix() != "knowledge_pack/model.dat":
             issues.append(f"Unexpected data file: {rel}")
 

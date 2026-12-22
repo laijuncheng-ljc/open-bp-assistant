@@ -53,6 +53,31 @@ def default_web_dir() -> Path:
     return here.parents[2] / "web"
 
 
+def default_portraits_dir(pack_dir: Path | None = None) -> Path:
+    import sys
+
+    candidates: list[Path] = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(Path(meipass) / "assets" / "portraits")
+    if getattr(sys, "frozen", False):
+        candidates.append(Path(sys.executable).resolve().parent / "assets" / "portraits")
+    if pack_dir is not None:
+        candidates.append(Path(pack_dir).resolve().parent / "assets" / "portraits")
+    here = Path(__file__).resolve()
+    candidates.extend(
+        [
+            here.parents[2] / "assets" / "portraits",
+            Path.cwd() / "assets" / "portraits",
+            Path.cwd() / "open_bp_assistant" / "assets" / "portraits",
+        ]
+    )
+    for path in candidates:
+        if path.is_dir():
+            return path
+    return here.parents[2] / "assets" / "portraits"
+
+
 class AppContext:
     def __init__(
         self,
@@ -74,7 +99,10 @@ class AppContext:
         self.web_dir = Path(web_dir).resolve() if web_dir else default_web_dir().resolve()
         self.store = ProfileStore(self.data_dir, self.pack)
         self.layout_path = self.data_dir / "cv_layout.json"
-        self.templates = TemplateLibrary(self.data_dir / "cv_templates")
+        self.templates = TemplateLibrary(
+            self.data_dir / "cv_templates",
+            builtin_dir=default_portraits_dir(self.pack.pack_dir),
+        )
         self.lock = threading.Lock()
         self._drills_cache: dict[str, dict[str, Any]] = {}
         self.desktop_mode: bool = False
@@ -190,8 +218,8 @@ def make_handler(ctx: AppContext):
                 if path.startswith("/api/vision/template/") and path.endswith(".png"):
                     stem = path[len("/api/vision/template/") : -4]
                     if stem.isdigit():
-                        tpl_file = (ctx.templates.templates_dir / f"{int(stem)}.png").resolve()
-                        if tpl_file.is_relative_to(ctx.templates.templates_dir) and tpl_file.is_file():
+                        tpl_file = ctx.templates.resolve_portrait_path(int(stem))
+                        if tpl_file is not None and tpl_file.is_file():
                             raw = tpl_file.read_bytes()
                             self.send_response(HTTPStatus.OK)
                             self.send_header("Content-Type", "image/png")

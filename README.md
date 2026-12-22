@@ -27,7 +27,7 @@ pip install -e ".[vision,desktop]"
 - **桌面侧边栏（推荐）**：双击 `启动开源BP助手.cmd`（或 `python -m open_bp.cli desktop`）。
 - **网页模式**：双击 `scripts\start_open_bp.cmd`（或 `python -m open_bp.cli serve --host 127.0.0.1 --port 8790`）。
 
-> 本仓库不包含游戏立绘图片。需要真实头像展示或截屏自动识图时，可将自备圆形头像按 `<hero_id>.png` 放入 `user_data/cv_templates/`（已在 `.gitignore` 忽略），或在截屏后右键槽位校准生成。
+> 内置英雄头像位于 `assets/portraits/`，开箱即显示头像并支持截屏识图；用户在截屏后右键校准的皮肤模板会保存在本地 `user_data/cv_templates/`（已在 `.gitignore` 忽略），不会覆盖内置头像。
 
 ---
 

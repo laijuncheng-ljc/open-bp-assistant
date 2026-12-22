@@ -409,19 +409,44 @@ def _hero_id_from_stem(stem: str) -> int | None:
 
 
 class TemplateLibrary:
-    """User-owned local hero portrait crop templates (stored outside git)."""
+    """Built-in hero portraits with user-owned local overrides and skin templates."""
 
-    def __init__(self, templates_dir: str | Path):
+    def __init__(self, templates_dir: str | Path, *, builtin_dir: str | Path | None = None):
         self.templates_dir = Path(templates_dir).resolve()
         self.templates_dir.mkdir(parents=True, exist_ok=True)
+        self.builtin_dir = Path(builtin_dir).resolve() if builtin_dir else None
         self._cache: dict[str, tuple[int, Any]] = {}
         self._matrix_key: tuple[str, ...] = ()
         self._matrix: Any = None
         self._matrix_hids: list[int] = []
 
+    def iter_template_files(self) -> list[Path]:
+        by_name: dict[str, Path] = {}
+        if self.builtin_dir is not None and self.builtin_dir.is_dir():
+            for path in self.builtin_dir.glob("*.png"):
+                if _hero_id_from_stem(path.stem) is not None:
+                    by_name[path.name] = path.resolve()
+        for path in self.templates_dir.glob("*.png"):
+            if _hero_id_from_stem(path.stem) is not None:
+                by_name[path.name] = path.resolve()
+        return [by_name[name] for name in sorted(by_name)]
+
+    def resolve_portrait_path(self, hero_id: int) -> Path | None:
+        hid = int(hero_id)
+        if hid <= 0:
+            return None
+        user_file = (self.templates_dir / f"{hid}.png").resolve()
+        if user_file.is_relative_to(self.templates_dir) and user_file.is_file():
+            return user_file
+        if self.builtin_dir is not None:
+            builtin_file = (self.builtin_dir / f"{hid}.png").resolve()
+            if builtin_file.is_relative_to(self.builtin_dir) and builtin_file.is_file():
+                return builtin_file
+        return None
+
     def list_hero_ids(self) -> list[int]:
         ids: set[int] = set()
-        for path in self.templates_dir.glob("*.png"):
+        for path in self.iter_template_files():
             hid = _hero_id_from_stem(path.stem)
             if hid is not None:
                 ids.add(hid)
@@ -434,7 +459,10 @@ class TemplateLibrary:
         if hid <= 0:
             raise ValueError("Invalid hero_id")
         primary = self.templates_dir / f"{hid}.png"
-        if preserve_primary and primary.is_file():
+        has_primary = primary.is_file() or (
+            self.builtin_dir is not None and (self.builtin_dir / f"{hid}.png").is_file()
+        )
+        if preserve_primary and has_primary:
             idx = 1
             while (self.templates_dir / f"{hid}_skin{idx}.png").is_file():
                 idx += 1
@@ -442,7 +470,7 @@ class TemplateLibrary:
         else:
             dest = primary
         crop.convert("RGB").resize((96, 96)).save(dest, format="PNG")
-        self._cache[dest.name] = (hid, _feature_vector(crop))
+        self._cache[str(dest.resolve())] = (hid, _feature_vector(crop))
         self._matrix_key = ()
         return dest
 
@@ -466,8 +494,8 @@ class TemplateLibrary:
         return self.save_template_crop(hero_id, crop, preserve_primary=preserve_primary)
 
     def _matrix_bundle(self) -> tuple[list[int], Any]:
-        files = sorted(self.templates_dir.glob("*.png"))
-        keys = tuple(p.name for p in files if _hero_id_from_stem(p.stem) is not None)
+        files = self.iter_template_files()
+        keys = tuple(str(p) for p in files)
         if not keys:
             return [], None
         if keys == self._matrix_key and self._matrix is not None:
@@ -478,11 +506,12 @@ class TemplateLibrary:
             hid = _hero_id_from_stem(path.stem)
             if hid is None:
                 continue
-            cached = self._cache.get(path.name)
+            cache_key = str(path)
+            cached = self._cache.get(cache_key)
             if cached is None:
                 with Image.open(path) as im:
                     cached = (hid, _feature_vector(im))
-                self._cache[path.name] = cached
+                self._cache[cache_key] = cached
             hids.append(cached[0])
             vecs.append(cached[1])
         self._matrix_hids = hids

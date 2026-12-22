@@ -101,6 +101,35 @@ class TestHttpApi(unittest.TestCase):
         self.assertIn("windows", wins)
         self.assertIsInstance(wins["windows"], list)
 
+    def test_builtin_portraits_served_and_preserved_on_calibrate(self) -> None:
+        from pathlib import Path
+
+        health = self._get("/api/health")
+        self.assertTrue(health["ok"])
+        self.assertGreaterEqual(health["template_count"], 270)
+
+        with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/api/vision/template/37.png", timeout=5) as r:
+            self.assertEqual(r.status, 200)
+            self.assertEqual(r.headers.get("Content-Type"), "image/png")
+            data = r.read()
+            self.assertTrue(data.startswith(b"\x89PNG\r\n\x1a\n"))
+
+        if VISION_AVAILABLE:
+            from PIL import Image, ImageDraw
+
+            img = Image.new("RGB", (480, 270), (15, 20, 25))
+            draw = ImageDraw.Draw(img)
+            draw.rectangle([20, 60, 80, 120], fill=(20, 220, 80))
+            buf = io.BytesIO()
+            img.save(buf, format="PNG")
+            b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+
+            cal = self._post("/api/vision/calibrate", {"image_base64": b64, "side": 0, "slot": 0, "hero_id": 37})
+            self.assertTrue(cal["ok"])
+            user_tpl_dir = Path(self._tmp.name) / "cv_templates"
+            self.assertTrue((user_tpl_dir / "37_skin1.png").is_file())
+            self.assertFalse((user_tpl_dir / "37.png").exists())
+
 
 if __name__ == "__main__":
     unittest.main()
