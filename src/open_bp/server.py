@@ -227,16 +227,15 @@ def make_handler(ctx: AppContext):
 
                 if path == "/api/profile":
                     with ctx.lock:
-                        current = ctx.store.load()
                         incoming = dict(body.get("profile") or body)
-                        # Keep existing API key if UI submitted blank redacted key without explicit clear flag.
                         inc_llm = incoming.get("llm_settings")
-                        if isinstance(inc_llm, dict) and not inc_llm.get("api_key") and not inc_llm.get("clear_api_key"):
-                            inc_llm = dict(inc_llm)
-                            inc_llm["api_key"] = current.llm_settings.get("api_key", "")
-                            incoming["llm_settings"] = inc_llm
+                        clear_creds = bool(isinstance(inc_llm, dict) and inc_llm.get("clear_api_key"))
                         updated = UserProfile.from_dict(incoming, ctx.pack)
-                        snap_id = ctx.store.save(updated, snapshot_reason=str(body.get("reason") or "manual"))
+                        snap_id = ctx.store.save(
+                            updated,
+                            snapshot_reason=str(body.get("reason") or "manual"),
+                            clear_credentials=clear_creds,
+                        )
                         self._send_json(
                             HTTPStatus.OK,
                             {

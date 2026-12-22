@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import base64
+import ctypes
+from ctypes import wintypes
 import json
 import os
 import re
@@ -160,13 +163,19 @@ def default_llm_settings() -> dict[str, Any]:
     }
 
 
+def normalize_llm_base_url(url: Any) -> str:
+    default_url = "https://api.openai.com/v1"
+    s = str(url or "").strip().rstrip("/")
+    if s.startswith(("http://", "https://")):
+        return s[:240]
+    return default_url
+
+
 def _clean_llm_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
     cfg = default_llm_settings()
     if not isinstance(raw, dict):
         return cfg
-    url = str(raw.get("base_url") or cfg["base_url"]).strip().rstrip("/")
-    if url.startswith(("http://", "https://")):
-        cfg["base_url"] = url[:240]
+    cfg["base_url"] = normalize_llm_base_url(raw.get("base_url"))
     model = str(raw.get("model") or cfg["model"]).strip()
     if model:
         cfg["model"] = model[:120]
@@ -377,36 +386,206 @@ def make_default_profile(pack: KnowledgePack) -> UserProfile:
     )
 
 
+def _protect_secret(plaintext: str) -> str:
+    if not plaintext:
+        return ""
+    raw = plaintext.encode("utf-8")
+    if os.name == "nt":
+        try:
+            class _Blob(ctypes.Structure):
+                _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+            in_buf = ctypes.create_string_buffer(raw, len(raw))
+            in_blob = _Blob(len(raw), ctypes.cast(in_buf, ctypes.POINTER(ctypes.c_char)))
+            out_blob = _Blob()
+            if ctypes.windll.crypt32.CryptProtectData(
+                ctypes.byref(in_blob), None, None, None, None, 0x1, ctypes.byref(out_blob)
+            ):
+                try:
+                    enc = ctypes.string_at(out_blob.pbData, out_blob.cbData)
+                    return "dpapi:" + base64.b64encode(enc).decode("ascii")
+                finally:
+                    ctypes.windll.kernel32.LocalFree(out_blob.pbData)
+        except Exception:
+            pass
+    return "b64:" + base64.b64encode(raw).decode("ascii")
+
+
+def _unprotect_secret(stored: str) -> str:
+    s = str(stored or "").strip()
+    if not s:
+        return ""
+    if s.startswith("dpapi:") and os.name == "nt":
+        try:
+            class _Blob(ctypes.Structure):
+                _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+            enc = base64.b64decode(s[6:])
+            in_buf = ctypes.create_string_buffer(enc, len(enc))
+            in_blob = _Blob(len(enc), ctypes.cast(in_buf, ctypes.POINTER(ctypes.c_char)))
+            out_blob = _Blob()
+            if ctypes.windll.crypt32.CryptUnprotectData(
+                ctypes.byref(in_blob), None, None, None, None, 0x1, ctypes.byref(out_blob)
+            ):
+                try:
+                    dec = ctypes.string_at(out_blob.pbData, out_blob.cbData)
+                    return dec.decode("utf-8")
+                finally:
+                    ctypes.windll.kernel32.LocalFree(out_blob.pbData)
+        except Exception:
+            return ""
+        return ""
+    if s.startswith("b64:"):
+        try:
+            return base64.b64decode(s[4:]).decode("utf-8")
+        except Exception:
+            return ""
+    return s
+
+
 class ProfileStore:
-    """Atomic local profile persistence with automatic timestamped snapshots."""
+    """Atomic local profile persistence with credential-free snapshots and per-endpoint secret isolation."""
 
     def __init__(self, data_dir: str | Path, pack: KnowledgePack):
         self.data_dir = Path(data_dir).resolve()
         self.pack = pack
         self.profile_path = self.data_dir / "user_profile.json"
+        self.credentials_path = self.data_dir / "llm_credentials.json"
         self.snapshots_dir = self.data_dir / "snapshots"
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.snapshots_dir.mkdir(parents=True, exist_ok=True)
+        self._scrub_snapshot_secrets()
 
     def _atomic_write(self, path: Path, content: str) -> None:
         tmp = path.with_suffix(path.suffix + ".tmp")
         tmp.write_text(content, encoding="utf-8")
         os.replace(tmp, path)
 
+    def _load_credentials_map(self) -> dict[str, str]:
+        if not self.credentials_path.is_file():
+            return {}
+        try:
+            raw = json.loads(self.credentials_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            return {}
+        keys = raw.get("keys_by_base_url") if isinstance(raw, dict) else None
+        if not isinstance(keys, dict):
+            return {}
+        out: dict[str, str] = {}
+        for k, v in keys.items():
+            nk = normalize_llm_base_url(k)
+            sv = _unprotect_secret(str(v or ""))[:300]
+            if sv:
+                out[nk] = sv
+        return out
+
+    def _save_credentials_map(self, mapping: dict[str, str]) -> None:
+        clean = {
+            normalize_llm_base_url(k): _protect_secret(str(v).strip()[:300])
+            for k, v in mapping.items()
+            if str(v or "").strip()
+        }
+        if not clean:
+            if self.credentials_path.is_file():
+                try:
+                    self.credentials_path.unlink()
+                except OSError:
+                    pass
+            return
+        payload = json.dumps({"schema_version": 1, "keys_by_base_url": clean}, ensure_ascii=False, indent=2) + "\n"
+        self._atomic_write(self.credentials_path, payload)
+
+    def get_api_key_for_url(self, base_url: str) -> str:
+        return self._load_credentials_map().get(normalize_llm_base_url(base_url), "")
+
+    def set_api_key_for_url(self, base_url: str, api_key: str) -> None:
+        mp = self._load_credentials_map()
+        norm_url = normalize_llm_base_url(base_url)
+        clean_key = str(api_key or "").strip()[:300]
+        if clean_key:
+            mp[norm_url] = clean_key
+        else:
+            mp.pop(norm_url, None)
+        self._save_credentials_map(mp)
+
+    def clear_all_credentials(self) -> int:
+        self._save_credentials_map({})
+        return self._scrub_snapshot_secrets()
+
+    def _serialize_without_secret(self, profile: UserProfile) -> str:
+        doc = profile.as_dict(redact_key=False)
+        if isinstance(doc.get("llm_settings"), dict):
+            doc["llm_settings"] = dict(doc["llm_settings"])
+            doc["llm_settings"]["api_key"] = ""
+            doc["llm_settings"].pop("has_api_key", None)
+        return json.dumps(doc, ensure_ascii=False, indent=2) + "\n"
+
+    def _scrub_snapshot_secrets(self) -> int:
+        scrubbed = 0
+        targets = list(self.snapshots_dir.glob("*.json"))
+        if self.profile_path.is_file():
+            targets.append(self.profile_path)
+        for p in targets:
+            try:
+                raw = json.loads(p.read_text(encoding="utf-8"))
+            except (OSError, ValueError, TypeError):
+                continue
+            llm = raw.get("llm_settings") if isinstance(raw, dict) else None
+            if isinstance(llm, dict) and llm.get("api_key"):
+                if p == self.profile_path:
+                    # Migrate legacy inline profile key into per-endpoint credential store once before scrubbing.
+                    mp = self._load_credentials_map()
+                    norm_u = normalize_llm_base_url(llm.get("base_url"))
+                    mp.setdefault(norm_u, str(llm["api_key"]).strip()[:300])
+                    self._save_credentials_map(mp)
+                llm["api_key"] = ""
+                llm.pop("has_api_key", None)
+                self._atomic_write(p, json.dumps(raw, ensure_ascii=False, indent=2) + "\n")
+                scrubbed += 1
+        return scrubbed
+
     def load(self) -> UserProfile:
         if not self.profile_path.is_file():
             profile = make_default_profile(self.pack)
-            self._atomic_write(self.profile_path, json.dumps(profile.as_dict(), ensure_ascii=False, indent=2) + "\n")
+            self._atomic_write(self.profile_path, self._serialize_without_secret(profile))
             return profile
         raw = json.loads(self.profile_path.read_text(encoding="utf-8"))
-        return UserProfile.from_dict(raw, self.pack)
+        inline_key = ""
+        if isinstance(raw.get("llm_settings"), dict) and raw["llm_settings"].get("api_key"):
+            inline_key = str(raw["llm_settings"]["api_key"]).strip()[:300]
+        profile = UserProfile.from_dict(raw, self.pack)
+        norm_url = normalize_llm_base_url(profile.llm_settings.get("base_url"))
+        if inline_key:
+            self.set_api_key_for_url(norm_url, inline_key)
+            self._atomic_write(self.profile_path, self._serialize_without_secret(profile))
+        profile.llm_settings["api_key"] = self.get_api_key_for_url(norm_url)
+        return profile
 
-    def save(self, profile: UserProfile, *, snapshot_reason: str = "update") -> str | None:
+    def save(
+        self,
+        profile: UserProfile,
+        *,
+        snapshot_reason: str = "update",
+        clear_credentials: bool = False,
+    ) -> str | None:
         snap_id = None
         if self.profile_path.is_file():
             snap_id = self._create_snapshot(snapshot_reason)
+        norm_url = normalize_llm_base_url(profile.llm_settings.get("base_url"))
+        profile.llm_settings["base_url"] = norm_url
+        if clear_credentials:
+            self.clear_all_credentials()
+            profile.llm_settings["api_key"] = ""
+        else:
+            submitted_key = str(profile.llm_settings.get("api_key") or "").strip()
+            if submitted_key:
+                self.set_api_key_for_url(norm_url, submitted_key)
+                profile.llm_settings["api_key"] = submitted_key
+            else:
+                # Look up ONLY the key bound to norm_url (never inherits a key from a different base_url!).
+                profile.llm_settings["api_key"] = self.get_api_key_for_url(norm_url)
         profile.updated_at = time.time()
-        self._atomic_write(self.profile_path, json.dumps(profile.as_dict(), ensure_ascii=False, indent=2) + "\n")
+        self._atomic_write(self.profile_path, self._serialize_without_secret(profile))
         return snap_id
 
     def _create_snapshot(self, reason: str) -> str:
@@ -415,7 +594,15 @@ class ProfileStore:
         ms = int((time.time() % 1) * 1000)
         snap_id = f"{ts}_{ms:03d}_{safe_reason}"
         dest = self.snapshots_dir / f"{snap_id}.json"
-        dest.write_text(self.profile_path.read_text(encoding="utf-8"), encoding="utf-8")
+        # Ensure snapshot written to disk never carries an api_key field.
+        try:
+            raw = json.loads(self.profile_path.read_text(encoding="utf-8"))
+            if isinstance(raw.get("llm_settings"), dict):
+                raw["llm_settings"]["api_key"] = ""
+                raw["llm_settings"].pop("has_api_key", None)
+            dest.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        except (OSError, ValueError, TypeError):
+            dest.write_text(self.profile_path.read_text(encoding="utf-8"), encoding="utf-8")
         # Retain newest 30 snapshots.
         snaps = sorted(self.snapshots_dir.glob("*.json"))
         for old in snaps[:-30]:
@@ -436,11 +623,10 @@ class ProfileStore:
         target = (self.snapshots_dir / f"{safe_id}.json").resolve()
         if not target.is_relative_to(self.snapshots_dir) or not target.is_file():
             raise FileNotFoundError(f"Snapshot not found: {snapshot_id}")
+        current = self.load()
         raw = json.loads(target.read_text(encoding="utf-8"))
         restored = UserProfile.from_dict(raw, self.pack)
-        # Preserve existing API key if snapshot was created before user entered one.
-        current = self.load()
-        if not restored.llm_settings.get("api_key") and current.llm_settings.get("api_key"):
-            restored.llm_settings["api_key"] = current.llm_settings["api_key"]
+        # Keep current network/LLM selection and per-endpoint credential state when rolling back box preferences.
+        restored.llm_settings = dict(current.llm_settings)
         self.save(restored, snapshot_reason="rollback")
         return restored

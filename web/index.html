@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Open BP</title>
-  <link rel="stylesheet" href="/app.css?v=20261222-3">
+  <link rel="stylesheet" href="/app.css?v=20261222-4">
 </head>
 <body>
   <!-- Ultra-slim Sidebar Header with Direct View Switch -->
@@ -205,12 +205,13 @@
         <div class="form-col">
           <input type="text" id="llm-url" placeholder="Base URL: https://api.openai.com/v1">
           <input type="text" id="llm-model" placeholder="Model: gpt-4o-mini">
-          <input type="password" id="llm-key" placeholder="API Key（留空即纯本地）">
+          <input type="password" id="llm-key" placeholder="未配置密钥（当前为纯本地模式）">
+          <div id="llm-target-status" class="muted">当前状态：纯本地模式（不发起任何外部请求）</div>
           <div class="actions">
             <button class="btn primary xs" id="btn-save-llm">保存</button>
-            <button class="btn secondary xs" id="btn-clear-llm">退回纯本地</button>
+            <button class="btn secondary xs" id="btn-clear-llm">退回纯本地并清密钥</button>
           </div>
-          <p class="muted">留空即全程本地运行；启用外部 API 并点击校准按钮时，会将当前盒子配置（英雄名/编号、星级、偏好分档、配装、必禁名单与输入备注）发往所填接口，不上传截图。</p>
+          <p class="muted">密钥按服务地址独立加密存储（切换地址不继承旧密钥，同地址留空则保持已存密钥）。仅主动点击下方校准按钮时，才会将当前盒子配置（英雄名/编号、星级、偏好分档、配装、必禁名单与输入备注）发往目标接口，不上传截图。</p>
         </div>
       </div>
       <div class="sub-box">
@@ -231,7 +232,7 @@
     <div class="dialog-head">
       <div>
         <strong id="fix-title">纠错槽位</strong>
-        <small>点选真实英雄即替换，有截屏时自动存为本机皮肤模板</small>
+        <small id="fix-subtitle">点选真实英雄即替换；原图位置明确时自动存为皮肤模板</small>
       </div>
       <button type="button" class="icon-close" data-close="fix-dialog" aria-label="关闭">×</button>
     </div>
@@ -242,6 +243,6 @@
   </dialog>
 
   <div id="toast" class="toast" role="status"></div>
-  <script src="/app.js?v=20261222-3"></script>
+  <script src="/app.js?v=20261222-4"></script>
 </body>
 </html>

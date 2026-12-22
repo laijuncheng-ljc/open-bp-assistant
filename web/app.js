@@ -17,7 +17,22 @@
   let activeBrushTier = null; // null = click cycles tag; or 'core' | 'playable' | 'fallback' | 'pure_bait'
   let activePoolFilter = 'hot';
   let autoSaveTimer = null;
+  let currentVisionFrameId = 0;
+  let draftSlotOrigins = [Array(15).fill(null), Array(15).fill(null)];
   const capturedSideCache = { 0: { ids: null, hits: 0 }, 1: { ids: null, hits: 0 } };
+
+  function resetSlotOrigins(side = null) {
+    if (side === 0 || side === 1) {
+      draftSlotOrigins[side] = Array(15).fill(null);
+    } else {
+      draftSlotOrigins = [Array(15).fill(null), Array(15).fill(null)];
+    }
+  }
+
+  function normalizeBaseUrl(url) {
+    const s = String(url || '').trim().replace(/\/+$/, '');
+    return (s.startsWith('http://') || s.startsWith('https://')) ? s : 'https://api.openai.com/v1';
+  }
 
   const TIERS = [
     { key: 'core', title: '偏好', short: '偏好', hint: '想用·优先选', cycleNext: 'playable' },
@@ -227,10 +242,31 @@
     </span>`;
   }
 
-  function openFixDialog(side, slotIdx) {
-    fixTarget = { side: Number(side), slot: Number(slotIdx) };
-    const curHid = (draftState.boxes[fixTarget.side] || [])[fixTarget.slot];
-    $('fix-title').textContent = `纠错：${fixTarget.side === 0 ? '先手' : '后手'} 第 ${fixTarget.slot + 1} 格（当前：${heroName(curHid)}）`;
+  function openFixDialog(side, slotIdx, explicitRawSlot = null) {
+    const sNum = Number(side);
+    let displaySlot = Number(slotIdx);
+    let origin = null;
+    if (explicitRawSlot !== null && Number.isInteger(Number(explicitRawSlot))) {
+      const rawNum = Number(explicitRawSlot);
+      origin = { frameId: currentVisionFrameId, rawSlot: rawNum, cleanAvailable: true };
+      const mappedIdx = (draftSlotOrigins[sNum] || []).findIndex((o) => o && o.rawSlot === rawNum);
+      displaySlot = mappedIdx >= 0 ? mappedIdx : -1;
+    } else {
+      origin = (draftSlotOrigins[sNum] || [])[displaySlot] || null;
+    }
+    fixTarget = { side: sNum, slot: displaySlot, origin };
+    const curHid = displaySlot >= 0 ? (draftState.boxes[sNum] || [])[displaySlot] : null;
+    const labelIdx = explicitRawSlot !== null ? Number(explicitRawSlot) + 1 : displaySlot + 1;
+    $('fix-title').textContent = `纠错：${sNum === 0 ? '先手' : '后手'} 第 ${labelIdx} 格${curHid ? `（当前：${heroName(curHid)}）` : ''}`;
+    const canSaveSkin = Boolean(
+      lastVisionImageB64 && origin && origin.cleanAvailable && origin.frameId === currentVisionFrameId && Number.isInteger(origin.rawSlot)
+    );
+    const subEl = $('fix-subtitle');
+    if (subEl) {
+      subEl.textContent = canSaveSkin
+        ? `原图第 ${origin.rawSlot + 1} 格定位明确：点选后替换本局并自动记住皮肤模板`
+        : '当前格无原图净头像定位：点选后仅修正本局阵容，不覆盖皮肤模板';
+    }
     $('fix-search').value = '';
     renderFixHeroGrid('');
     if (!$('fix-dialog').open) $('fix-dialog').showModal();
@@ -263,43 +299,54 @@
 
   async function applyHeroFix(newHid) {
     if (!fixTarget || !newHid) return;
-    const { side, slot } = fixTarget;
-    const oldHid = draftState.boxes[side][slot];
-    draftState.boxes[side][slot] = newHid;
-    if (capturedSideCache[side] && capturedSideCache[side].ids) {
-      capturedSideCache[side].ids[slot] = newHid;
-    }
-    // Also update any existing ban/pick step referencing oldHid on that side.
-    draftState.steps.forEach((arr, idx) => {
-      if (boot.rules[idx] && boot.rules[idx].target_side === side) {
-        for (let i = 0; i < arr.length; i += 1) {
-          if (arr[i] === oldHid) arr[i] = newHid;
-        }
+    const { side, slot, origin } = fixTarget;
+    if (slot >= 0 && slot < 15) {
+      const oldHid = draftState.boxes[side][slot];
+      draftState.boxes[side][slot] = newHid;
+      if (capturedSideCache[side] && capturedSideCache[side].ids) {
+        capturedSideCache[side].ids[slot] = newHid;
       }
-    });
+      // Also update any existing ban/pick step referencing oldHid on that side.
+      draftState.steps.forEach((arr, idx) => {
+        if (boot.rules[idx] && boot.rules[idx].target_side === side) {
+          for (let i = 0; i < arr.length; i += 1) {
+            if (arr[i] === oldHid) arr[i] = newHid;
+          }
+        }
+      });
+    }
     $('fix-dialog').close();
     renderDraft();
     runSolve();
 
-    if (lastVisionImageB64) {
+    const canCalibrate = Boolean(
+      lastVisionImageB64
+      && origin
+      && origin.cleanAvailable
+      && origin.frameId === currentVisionFrameId
+      && Number.isInteger(origin.rawSlot)
+      && origin.rawSlot >= 0
+      && origin.rawSlot < 15
+    );
+    if (canCalibrate) {
       try {
         const cal = await api('/api/vision/calibrate', 'POST', {
           image_base64: lastVisionImageB64,
           side,
-          slot,
+          slot: origin.rawSlot,
           hero_id: newHid,
         });
         if (cal.ok) {
           templateSet = new Set((cal.templates || []).map(Number));
           $('vision-status').textContent = `本机模板 ${cal.templates.length} 个`;
-          toast(`已换为 ${heroName(newHid)}（皮肤已自动记住）`);
+          toast(`已换为 ${heroName(newHid)}（已按原图第 ${origin.rawSlot + 1} 格记住皮肤）`);
           return;
         }
       } catch {
         // Ignore background skin-save failure; board fix already succeeded.
       }
     }
-    toast(`已换为 ${heroName(newHid)}`);
+    toast(`已换为 ${heroName(newHid)}（仅修正本局阵容）`);
   }
 
   function renderStrip(modeKey, label, subLabel, item, ownPicked) {
@@ -764,12 +811,39 @@
     }
   }
 
+  function updateLlmStatusUi() {
+    const llm = (profile && profile.llm_settings) || {};
+    const savedUrl = normalizeBaseUrl(llm.base_url);
+    const savedHasKey = Boolean(llm.has_api_key);
+    const curUrl = normalizeBaseUrl($('llm-url').value);
+    const typedKey = ($('llm-key').value || '').trim();
+    const isLocalLoopback = curUrl.includes('localhost') || curUrl.includes('127.0.0.1');
+    const statusEl = $('llm-target-status');
+
+    if (typedKey) {
+      $('llm-key').placeholder = '已输入新密钥';
+      if (statusEl) statusEl.textContent = `目标服务：${curUrl} · 保存后将为此地址单独加密绑定密钥`;
+    } else if (curUrl === savedUrl && savedHasKey) {
+      $('llm-key').placeholder = '当前地址已存密钥（留空保持不变）';
+      if (statusEl) statusEl.textContent = `目标服务：${curUrl} · 已绑定该地址密钥`;
+    } else if (curUrl !== savedUrl && savedHasKey) {
+      $('llm-key').placeholder = '新地址未配密钥（不会继承旧地址密钥）';
+      if (statusEl) statusEl.textContent = `目标服务：${curUrl} · 未绑定密钥（已隔离原地址密钥）`;
+    } else if (isLocalLoopback) {
+      $('llm-key').placeholder = '本机服务可免填密钥';
+      if (statusEl) statusEl.textContent = `目标服务：${curUrl} · 本机接口`;
+    } else {
+      $('llm-key').placeholder = '未配置密钥（当前为纯本地模式）';
+      if (statusEl) statusEl.textContent = '当前状态：纯本地模式（不发起任何外部请求）';
+    }
+  }
+
   function renderLlmAndPack() {
     const llm = profile.llm_settings || {};
-    $('llm-url').value = llm.base_url || 'https://api.openai.com/v1';
+    $('llm-url').value = normalizeBaseUrl(llm.base_url);
     $('llm-model').value = llm.model || 'gpt-4o-mini';
     $('llm-key').value = '';
-    $('llm-key').placeholder = llm.has_api_key ? '已保存（留空不变）' : 'API Key（留空纯本地）';
+    updateLlmStatusUi();
     if ($('pack-info')) {
       const p = boot.pack;
       $('pack-info').innerHTML = `<div><strong>${esc(p.pack_id)}</strong> <span class="chip accent">${esc(p.version)}</span></div>`;
@@ -878,7 +952,7 @@
           if (nx >= b[0] && nx <= b[2] && ny >= b[1] && ny <= b[3]) {
             $('cal-side').value = sKey;
             $('cal-slot').value = String(idx);
-            openFixDialog(Number(sKey), idx);
+            openFixDialog(Number(sKey), idx, idx);
             return;
           }
         }
@@ -902,6 +976,7 @@
       boxes: s0 ? [s0.boxes[0].slice(), s0.boxes[1].slice()] : [profile.own_box.slice(), profile.own_box.slice()],
       steps: s0 ? s0.steps.slice(0, 2) : [],
     };
+    resetSlotOrigins();
 
     renderTopStatus();
     renderDraft();
@@ -946,6 +1021,7 @@
         padSeq += 1;
       }
       draftState.boxes[draftState.side] = validOwn;
+      resetSlotOrigins(draftState.side);
       draftState.steps = [];
       pendingTargets = [];
       renderDraft();
@@ -957,6 +1033,7 @@
       e.stopPropagation();
       const s = boot.catalog.samples[Math.floor(Math.random() * boot.catalog.samples.length)];
       draftState = { map: s.map, side: s.side, boxes: [s.boxes[0].slice(), s.boxes[1].slice()], steps: s.steps.slice(0, 2) };
+      resetSlotOrigins();
       pendingTargets = [];
       renderDraft();
       runSolve();
@@ -993,51 +1070,54 @@
       }
     }
 
+    function invalidateStaleAdvice(reasonMsg) {
+      $('vision-result').textContent = reasonMsg;
+      $('vision-live-text').textContent = reasonMsg;
+      $('vision-live-bar').hidden = false;
+      $('solve-output').innerHTML = `<div class="alert-box warn">
+        <div><strong>旧建议已停用：</strong>${esc(reasonMsg)}</div>
+        <div class="actions mt-xs"><button type="button" class="btn secondary xs" id="btn-manual-confirm-solve">按下方当前盒子手工推演</button></div>
+      </div>`;
+      const btn = $('btn-manual-confirm-solve');
+      if (btn) btn.onclick = () => runSolve();
+      toast(reasonMsg);
+    }
+
     function applyVisionResponse(res) {
-      if (!res.ok) {
-        $('vision-result').textContent = res.error || '识图失败';
-        return;
+      if (!res || !res.ok) {
+        invalidateStaleAdvice((res && res.error) || '识图失败，请确认游戏窗口后重试');
+        return false;
       }
-      if (res.raw_base64) lastVisionImageB64 = res.raw_base64;
+      const nextFrameId = currentVisionFrameId + 1;
+      if (res.raw_base64) {
+        lastVisionImageB64 = res.raw_base64;
+        currentVisionFrameId = nextFrameId;
+      }
       if (res.effective_layout) lastEffectiveLayout = res.effective_layout;
       const preview = $('vision-preview');
       if (res.preview_base64) {
         preview.src = res.preview_base64;
         preview.hidden = false;
       }
-      const s0 = res.sides['0'] || [];
-      const s1 = res.sides['1'] || [];
+      const s0 = (res.sides && res.sides['0']) || [];
+      const s1 = (res.sides && res.sides['1']) || [];
       const h0 = s0.filter((s) => s.matched).length;
       const h1 = s1.filter((s) => s.matched).length;
       const sym = res.symmetry_audit || {};
       if (res.window && sym.ok === false && (h0 + h1) < 4) {
-        const warnMsg = '对称锚点校验未通过：请确认游戏已进入 BP 界面且未被遮挡';
-        $('vision-result').textContent = warnMsg;
-        $('vision-live-text').textContent = warnMsg;
-        $('vision-live-bar').hidden = false;
-        toast(warnMsg);
-        return;
+        invalidateStaleAdvice('对称锚点校验未通过：请确认游戏已进入 BP 界面且未被遮挡');
+        return false;
       }
 
-      // Auto-sync detected map!
-      if (res.detected_map_id && boot.catalog.maps[String(res.detected_map_id)]) {
-        draftState.map = Number(res.detected_map_id);
-      }
-
-      // Auto-sync own side: gold '先手' left -> 0, blue '后手' right -> 1!
-      const detOwn = res.detected_own_side !== undefined ? res.detected_own_side : res.detected_first_side;
-      if (detOwn === 0 || detOwn === 1) {
-        draftState.side = detOwn;
-      }
-
-      // Build crash-proof 15-hero rosters combining bright '上阵英雄' picked column + available scroll slots + banned slots.
-      let syncedSides = 0;
+      // Stage candidate boxes, slot origins, map, side, and steps atomically BEFORE modifying draftState!
+      const stagedBoxes = [null, null];
+      const stagedOrigins = [null, null];
       const pickedForSteps = { 0: [], 1: [] };
       const bannedForSteps = { 0: [], 1: [] };
 
       ['0', '1'].forEach((sKey) => {
         const sIdx = Number(sKey);
-        const slots = res.sides[sKey] || [];
+        const slots = (res.sides && res.sides[sKey]) || [];
         const pCount = Number((res.picked_counts && res.picked_counts[sIdx]) || 0);
         const bCount = Number((res.banned_counts && res.banned_counts[sIdx]) || 0);
         const rawPickedIds = ((res.picked_heroes && res.picked_heroes[sKey]) || []).map((v) => Number(v || 0));
@@ -1046,119 +1126,147 @@
 
         if (totalEvidence >= 3) {
           const unique = [];
+          const origins = [];
           const seen = new Set();
           let skinSeq = sIdx === 0 ? 900001 : 910001;
           let banSeq = sIdx === 0 ? 920001 : 925001;
 
-          // 1. Add already-picked heroes (from bright '上阵英雄' column) so mid-draft team state is exact!
+          // 1. Add already-picked heroes from '上阵英雄' column (stamped in scroll -> origin=null so template never corrupted).
           for (let pi = 0; pi < pCount && unique.length < 15; pi += 1) {
             const phid = rawPickedIds[pi] || 0;
             if (phid > 0 && !seen.has(phid)) {
               seen.add(phid);
               unique.push(phid);
+              origins.push(null);
               pickedForSteps[sIdx].push(phid);
             } else {
               while (seen.has(skinSeq)) skinSeq += 1;
               seen.add(skinSeq);
               unique.push(skinSeq);
+              origins.push(null);
               pickedForSteps[sIdx].push(skinSeq);
               skinSeq += 1;
             }
           }
 
-          // 2. Add unstamped available heroes from '英雄列表' scroll.
-          for (const x of slots) {
-            if (unique.length >= 15 - bCount) break;
-            if (x.status === 'banned' || x.status === 'picked') continue;
+          // 2. Add unstamped 'available' slots in exact scan order, recording each tile's true rawSlot (0..14)!
+          const targetAvailTotal = Math.max(0, 15 - bCount);
+          for (let rawIdx = 0; rawIdx < slots.length; rawIdx += 1) {
+            if (unique.length >= targetAvailTotal) break;
+            const x = slots[rawIdx];
+            if (!x || x.status === 'banned' || x.status === 'picked') continue;
+            const rawSlot = Number.isInteger(Number(x.slot)) ? Number(x.slot) : rawIdx;
             const hid = Number(x.hero_id || 0);
             if (x.matched && hid > 0 && !seen.has(hid)) {
               seen.add(hid);
               unique.push(hid);
+              origins.push({ frameId: currentVisionFrameId, rawSlot, cleanAvailable: true });
+            } else {
+              while (seen.has(skinSeq)) skinSeq += 1;
+              seen.add(skinSeq);
+              unique.push(skinSeq);
+              origins.push({ frameId: currentVisionFrameId, rawSlot, cleanAvailable: true });
+              skinSeq += 1;
             }
           }
 
-          // 3. Fill any remaining available slots (uncalibrated skins) strictly with neutral placeholders.
-          // NEVER backfill from profile.own_box — otherwise heroes the user does NOT have get recommended!
-          const targetAvailTotal = Math.max(0, 15 - bCount);
+          // 3. Synthetic padding if fewer available slots were detected than targetAvailTotal (unknown origin -> null).
           while (unique.length < targetAvailTotal) {
             while (seen.has(skinSeq)) skinSeq += 1;
             seen.add(skinSeq);
             unique.push(skinSeq);
+            origins.push(null);
             skinSeq += 1;
           }
 
-          // 4. Add distinct banned slots so every past 1-ban / 2-ban step validates 100% cleanly!
+          // 4. Stamped banned slots (origin -> null so red '禁用' stamp is never saved as a hero template).
           while (unique.length < 15) {
             while (seen.has(banSeq)) banSeq += 1;
             seen.add(banSeq);
             unique.push(banSeq);
+            origins.push(null);
             bannedForSteps[sIdx].push(banSeq);
             banSeq += 1;
           }
 
-          draftState.boxes[sIdx] = unique;
-          syncedSides += 1;
+          stagedBoxes[sIdx] = unique;
+          stagedOrigins[sIdx] = origins;
         }
       });
 
-      // Reconstruct 100% legal step history up to inferred_sequence (NEVER pushing 1 hero into a 2-ban step!).
-      if (syncedSides || res.active_target_side !== null || res.pick_prompt_side !== null) {
-        const targetSeq = Math.max(1, Math.min(21, Number(res.inferred_sequence || 1)));
-        const used = [new Set(), new Set()];
-        const banQueue = [bannedForSteps[0].slice(), bannedForSteps[1].slice()];
-        const pickQueue = [pickedForSteps[0].slice(), pickedForSteps[1].slice()];
-        const steps = [];
-        for (let i = 0; i < targetSeq - 1 && i < boot.rules.length; i += 1) {
-          const rule = boot.rules[i];
-          const tSide = rule.target_side;
-          const box = draftState.boxes[tSide] || [];
-          if (rule.action_type === 'Ban') {
-            const availBans = banQueue[tSide].filter((h) => box.includes(h) && !used[tSide].has(h));
-            if (availBans.length >= rule.target_count) {
-              const chosen = availBans.slice(0, rule.target_count);
-              chosen.forEach((h) => {
-                used[tSide].add(h);
-                banQueue[tSide].splice(banQueue[tSide].indexOf(h), 1);
-              });
-              steps.push(chosen);
-            } else {
-              // Always push [] (skip-ban) rather than a partial 1-element list on a 2-ban rule!
-              steps.push([]);
-            }
-          } else {
-            const picked = [];
-            while (picked.length < rule.target_count && pickQueue[tSide].length) {
-              const cand = pickQueue[tSide].shift();
-              if (box.includes(cand) && !used[tSide].has(cand)) {
-                used[tSide].add(cand);
-                picked.push(cand);
-              }
-            }
-            while (picked.length < rule.target_count) {
-              const fb = box.find((h) => !used[tSide].has(h) && h < 920000) || box.find((h) => !used[tSide].has(h));
-              if (!fb) break;
-              used[tSide].add(fb);
-              picked.push(fb);
-            }
-            steps.push(picked);
-          }
-        }
-        draftState.steps = steps;
-        pendingTargets = [];
+      if (!stagedBoxes[0] || !stagedBoxes[1]) {
+        const missSide = !stagedBoxes[0] && !stagedBoxes[1] ? '双侧盒子均未识别' : (!stagedBoxes[0] ? '左侧先手盒子未完整识别' : '右侧后手盒子未完整识别');
+        invalidateStaleAdvice(`${missSide}（左${h0}/15·右${h1}/15），为避免混用旧局面已暂停自动推演`);
+        return false;
       }
+
+      const nextMap = (res.detected_map_id && boot.catalog.maps[String(res.detected_map_id)])
+        ? Number(res.detected_map_id)
+        : draftState.map;
+      const detOwn = res.detected_own_side !== undefined ? res.detected_own_side : res.detected_first_side;
+      const nextSide = (detOwn === 0 || detOwn === 1) ? detOwn : draftState.side;
+
+      const targetSeq = Math.max(1, Math.min(21, Number(res.inferred_sequence || 1)));
+      const used = [new Set(), new Set()];
+      const banQueue = [bannedForSteps[0].slice(), bannedForSteps[1].slice()];
+      const pickQueue = [pickedForSteps[0].slice(), pickedForSteps[1].slice()];
+      const nextSteps = [];
+      for (let i = 0; i < targetSeq - 1 && i < boot.rules.length; i += 1) {
+        const rule = boot.rules[i];
+        const tSide = rule.target_side;
+        const box = stagedBoxes[tSide];
+        if (rule.action_type === 'Ban') {
+          const availBans = banQueue[tSide].filter((h) => box.includes(h) && !used[tSide].has(h));
+          if (availBans.length >= rule.target_count) {
+            const chosen = availBans.slice(0, rule.target_count);
+            chosen.forEach((h) => {
+              used[tSide].add(h);
+              banQueue[tSide].splice(banQueue[tSide].indexOf(h), 1);
+            });
+            nextSteps.push(chosen);
+          } else {
+            nextSteps.push([]);
+          }
+        } else {
+          const picked = [];
+          while (picked.length < rule.target_count && pickQueue[tSide].length) {
+            const cand = pickQueue[tSide].shift();
+            if (box.includes(cand) && !used[tSide].has(cand)) {
+              used[tSide].add(cand);
+              picked.push(cand);
+            }
+          }
+          while (picked.length < rule.target_count) {
+            const fb = box.find((h) => !used[tSide].has(h) && h < 920000) || box.find((h) => !used[tSide].has(h));
+            if (!fb) break;
+            used[tSide].add(fb);
+            picked.push(fb);
+          }
+          nextSteps.push(picked);
+        }
+      }
+
+      // Atomic commit of the validated dual-side snapshot!
+      draftState = {
+        map: nextMap,
+        side: nextSide,
+        boxes: stagedBoxes,
+        steps: nextSteps,
+      };
+      draftSlotOrigins = stagedOrigins;
+      pendingTargets = [];
 
       const mapTxt = boot.catalog.maps[String(draftState.map)] || '';
       const sideTxt = draftState.side === 0 ? '先手' : '后手';
       const stepTxt = `第${draftState.steps.length + 1}手`;
       const symBadge = sym.ok ? ' · ✓对称校验' : '';
-      const msg = syncedSides
-        ? `${mapTxt} · ${sideTxt}${stepTxt}（左${h0}/15·右${h1}/15${symBadge}）`
-        : `左${h0}/15 · 右${h1}/15${symBadge}（点「标框」或右键头像纠错）`;
+      const msg = `${mapTxt} · ${sideTxt}${stepTxt}（左${h0}/15·右${h1}/15${symBadge}）`;
       $('vision-result').textContent = msg;
       $('vision-live-text').textContent = msg;
       $('vision-live-bar').hidden = false;
       toast(msg);
       renderDraft();
+      return true;
     }
 
     async function oneClickCaptureGame(openPreview = false) {
@@ -1174,13 +1282,11 @@
           hwnd: hwnd || null,
           include_preview: true,
         });
-        applyVisionResponse(res);
-        await runSolve();
+        const applied = applyVisionResponse(res);
+        if (applied) await runSolve();
         if (openPreview && !$('vision-dialog').open) $('vision-dialog').showModal();
       } catch (err) {
-        $('vision-result').textContent = err.message;
-        $('vision-live-text').textContent = err.message;
-        toast(err.message);
+        invalidateStaleAdvice(err.message || '截屏异常');
       }
     }
 
@@ -1194,17 +1300,29 @@
       const file = e.target.files[0];
       if (!file) return;
       const reader = new FileReader();
-      reader.onload = () => { lastVisionImageB64 = reader.result; toast('截图已载入'); };
+      reader.onload = () => {
+        currentVisionFrameId += 1;
+        lastVisionImageB64 = reader.result;
+        toast('截图已载入，请点「识别」');
+      };
       reader.readAsDataURL(file);
     };
     $('btn-vision-grab').onclick = async () => {
-      const res = await api('/api/vision/recognize', 'POST', { capture_screen: true, include_preview: true });
-      applyVisionResponse(res);
+      try {
+        const res = await api('/api/vision/recognize', 'POST', { capture_screen: true, include_preview: true });
+        if (applyVisionResponse(res)) await runSolve();
+      } catch (err) {
+        invalidateStaleAdvice(err.message || '全屏识别异常');
+      }
     };
     $('btn-vision-run').onclick = async () => {
       if (!lastVisionImageB64) { toast('先选图'); return; }
-      const res = await api('/api/vision/recognize', 'POST', { image_base64: lastVisionImageB64, include_preview: true });
-      applyVisionResponse(res);
+      try {
+        const res = await api('/api/vision/recognize', 'POST', { image_base64: lastVisionImageB64, include_preview: true });
+        if (applyVisionResponse(res)) await runSolve();
+      } catch (err) {
+        invalidateStaleAdvice(err.message || '图片识别异常');
+      }
     };
     $('btn-vision-cal').onclick = async () => {
       if (!lastVisionImageB64) { toast('先截屏或传图'); return; }
@@ -1218,27 +1336,30 @@
       templateSet = new Set((res.templates || []).map(Number));
       $('vision-status').textContent = `本机模板 ${res.templates.length} 个`;
       const reRec = await api('/api/vision/recognize', 'POST', { image_base64: lastVisionImageB64, include_preview: true });
-      applyVisionResponse(reRec);
-      await runSolve();
+      if (applyVisionResponse(reRec)) await runSolve();
       toast(`已保存 ${res.name} 模板`);
     };
 
     // Events - drills & LLM
     $('btn-load-drills').onclick = loadDrills;
+    $('llm-url').oninput = updateLlmStatusUi;
+    $('llm-key').oninput = updateLlmStatusUi;
     $('btn-save-llm').onclick = async () => {
       profile.llm_settings = {
-        base_url: $('llm-url').value.trim(),
+        base_url: normalizeBaseUrl($('llm-url').value),
         model: $('llm-model').value.trim(),
         api_key: $('llm-key').value.trim(),
         enable_live_commentary: false,
       };
       await saveProfile('llm_settings');
       renderLlmAndPack();
+      toast('已保存接口与凭据配置');
     };
     $('btn-clear-llm').onclick = async () => {
       profile.llm_settings = { base_url: 'https://api.openai.com/v1', model: 'gpt-4o-mini', api_key: '', clear_api_key: true, enable_live_commentary: false };
       await saveProfile('llm_clear');
       renderLlmAndPack();
+      toast('已退回纯本地并清除全部历史密钥');
     };
     $('btn-llm-checkup').onclick = async () => {
       const el = $('checkup-output');
