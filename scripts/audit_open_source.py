@@ -72,8 +72,12 @@ def main() -> int:
             if not fpath.is_file():
                 issues.append(f"Missing manifest file: knowledge_pack/{rel}")
                 continue
-            digest = hashlib.sha256(fpath.read_bytes()).hexdigest()
-            if digest != meta.get("sha256"):
+            raw = fpath.read_bytes()
+            digest = hashlib.sha256(raw).hexdigest()
+            expected = meta.get("sha256")
+            if digest != expected and fpath.suffix.lower() == ".json":
+                digest = hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest()
+            if digest != expected:
                 issues.append(f"SHA-256 mismatch: knowledge_pack/{rel}")
 
     if issues:

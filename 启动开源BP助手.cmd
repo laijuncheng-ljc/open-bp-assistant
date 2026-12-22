@@ -3,6 +3,9 @@ setlocal
 cd /d "%~dp0"
 
 set "PYTHONUTF8=1"
+set "OPENBLAS_NUM_THREADS=1"
+set "OMP_NUM_THREADS=1"
+set "MKL_NUM_THREADS=1"
 set "PYTHONPATH=%~dp0src"
 
 where pythonw >nul 2>nul

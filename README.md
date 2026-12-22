@@ -19,13 +19,16 @@
 ### 1. 安装依赖（Python 3.11+）
 
 ```powershell
-pip install -e ".[vision,desktop]"
+pip install pillow numpy pywebview
+# 国内网络可选清华镜像：
+# pip install -i https://pypi.tuna.tsinghua.edu.cn/simple pillow numpy pywebview
 ```
 
 ### 2. 运行
 
-- **桌面侧边栏（推荐）**：双击 `启动开源BP助手.cmd`（或 `python -m open_bp.cli desktop`）。
-- **网页模式**：双击 `scripts\start_open_bp.cmd`（或 `python -m open_bp.cli serve --host 127.0.0.1 --port 8790`）。
+- **桌面侧边栏（推荐）**：双击 `启动开源BP助手.cmd`。
+- **网页模式**：双击 `scripts\start_open_bp.cmd`（默认 `http://127.0.0.1:8790`）。
+- **命令行方式**（无需 `pip install -e .`）：在仓库根目录执行 `set PYTHONPATH=src && python -m open_bp.cli desktop` 或 `serve --host 127.0.0.1 --port 8790`。
 
 > 内置英雄头像位于 `assets/portraits/`，开箱即显示头像并支持截屏识图；用户在截屏后右键校准的皮肤模板会保存在本地 `user_data/cv_templates/`（已在 `.gitignore` 忽略），不会覆盖内置头像。
 

@@ -1,0 +1,4 @@
+knowledge_pack/*.json text eol=lf
+*.cmd text eol=crlf
+*.dat binary
+*.png binary

@@ -425,10 +425,10 @@ class TemplateLibrary:
         if self.builtin_dir is not None and self.builtin_dir.is_dir():
             for path in self.builtin_dir.glob("*.png"):
                 if _hero_id_from_stem(path.stem) is not None:
-                    by_name[path.name] = path.resolve()
+                    by_name[path.name] = path
         for path in self.templates_dir.glob("*.png"):
             if _hero_id_from_stem(path.stem) is not None:
-                by_name[path.name] = path.resolve()
+                by_name[path.name] = path
         return [by_name[name] for name in sorted(by_name)]
 
     def resolve_portrait_path(self, hero_id: int) -> Path | None:
@@ -470,7 +470,7 @@ class TemplateLibrary:
         else:
             dest = primary
         crop.convert("RGB").resize((96, 96)).save(dest, format="PNG")
-        self._cache[str(dest.resolve())] = (hid, _feature_vector(crop))
+        self._cache[str(dest)] = (hid, _feature_vector(crop))
         self._matrix_key = ()
         return dest
 

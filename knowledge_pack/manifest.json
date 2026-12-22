@@ -4,8 +4,8 @@
   "schema_version": 1,
   "files": {
     "catalog.json": {
-      "sha256": "bd343f62a9356c2fd54422076eddbb64f75c6a3f5de5d54a16fe4009a090a4ee",
-      "bytes": 46058
+      "sha256": "b7b4da5aaed70fc3cda7bcbb38a0e7ac4c012ddfcd52953d9a68c4a005b9b622",
+      "bytes": 43247
     },
     "variants.json": {
       "sha256": "cee284a60abfcaf6bbbe7c39b7b70785d6e2c0378299b87f4fc9e877f9abba2b",

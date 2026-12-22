@@ -39,6 +39,18 @@ def sha256_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def pack_file_matches_sha256(path: Path, expected: str) -> tuple[bool, str]:
+    raw = path.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    if digest == expected:
+        return True, digest
+    if path.suffix.lower() == ".json":
+        normalized = hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest()
+        if normalized == expected:
+            return True, normalized
+    return False, digest
+
+
 def _unpack_model_blob(raw_compressed: bytes) -> dict[str, Any]:
     buf = memoryview(zlib.decompress(raw_compressed))
     if bytes(buf[:4]) != b"OBP3":
@@ -216,9 +228,9 @@ def verify_pack_integrity(pack_dir: Path) -> dict[str, Any]:
             raise ValueError(f"Invalid path in manifest: {rel}")
         if not target.is_file():
             raise FileNotFoundError(f"File missing: {rel}")
-        digest = sha256_file(target)
         expected = meta.get("sha256")
-        if digest != expected:
+        ok, digest = pack_file_matches_sha256(target, expected)
+        if not ok:
             raise ValueError(f"Checksum mismatch for {rel}: expected {expected}, got {digest}")
         checked.append(rel)
     return {"ok": True, "pack_id": manifest.get("pack_id"), "version": manifest.get("version"), "verified_files": checked}
