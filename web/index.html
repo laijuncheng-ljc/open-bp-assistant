@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Open BP</title>
-  <link rel="stylesheet" href="/app.css?v=20261222-4">
+  <link rel="stylesheet" href="/app.css?v=20261222-5">
 </head>
 <body>
   <!-- Ultra-slim Sidebar Header with Direct View Switch -->
@@ -80,14 +80,18 @@
   <section class="sidebar-main" id="view-config" hidden>
     <!-- Top: My 15-Hero Box & 4 Preference Standards -->
     <div class="cfg-card">
-      <div class="cfg-head">
+      <div class="cfg-head cfg-head-wrap">
         <div class="cfg-title-row">
           <strong>我的盒子与偏好</strong>
           <span class="count-pill" id="cfg-count-badge">0 / 15</span>
           <small class="save-hint" id="cfg-save-hint">自动保存</small>
         </div>
         <div class="cfg-actions">
+          <button type="button" class="mini-link" id="btn-cfg-auto-gear" title="为空配装英雄一键填入推荐装备与附魔">智能配装</button>
           <button type="button" class="mini-link" id="btn-cfg-from-draft" title="把当前对局识别到的我方英雄一键导入">取当前对局</button>
+          <button type="button" class="mini-link" id="btn-cfg-export" title="导出不含密钥的盒子/偏好/装备/附魔配置 JSON">导出</button>
+          <button type="button" class="mini-link" id="btn-cfg-import" title="导入之前备份的 JSON 配置（保留本机密钥设置）">导入</button>
+          <input type="file" id="cfg-import-file" accept=".json,application/json" hidden>
           <button type="button" class="mini-link" id="btn-cfg-clear" title="清空重选 15 人">清空</button>
           <button type="button" class="btn primary xs" id="btn-save-profile">保存</button>
         </div>
@@ -95,10 +99,21 @@
 
       <!-- 4 Preference Standards Brush Bar -->
       <div class="std-bar" id="cfg-brush-bar" aria-label="四档偏好标准"></div>
-      <div class="std-tip" id="cfg-brush-tip">先点上方四档标准再点盒内头像可连刷标签；也可直接点盒内标签切换</div>
+      <!-- Quick Enchant & Key Gear Paint Bar -->
+      <div class="gear-brush-bar" id="cfg-gear-brush-bar" aria-label="装备与附魔连刷画笔"></div>
+      <div class="std-tip" id="cfg-brush-tip">点四档标签或下方附魔/装备可锁定连刷；未锁定画笔时，点头像看配装、点标签切档位</div>
 
       <!-- 5x3 Direct 15-Hero Avatar Box -->
       <div class="cfg-box-grid" id="cfg-own-grid"></div>
+    </div>
+
+    <!-- Always-visible compact selected-hero loadout card -->
+    <div class="cfg-card" id="hero-loadout-card">
+      <div class="cfg-head">
+        <strong>当前英雄 · 附魔与关键装备</strong>
+        <small class="muted" id="loadout-focus-hint">自动保存</small>
+      </div>
+      <div id="hero-editor" class="muted">点击上方盒内任意英雄，快速切换推荐套路、附魔与关键装备。</div>
     </div>
 
     <!-- Bottom: Lineup Filter + Search + Avatar Picker Pool -->
@@ -112,19 +127,15 @@
       <div class="cfg-pool-grid" id="cfg-pool-grid"></div>
     </div>
 
-    <!-- Optional Fold: Lineup Style Preset, Gear Variants & Must-Ban -->
+    <!-- Optional Fold: Lineup Style Preset & Must-Ban -->
     <details class="manual-drawer">
       <summary>
-        <span>更多细调 <small class="hint-inline">阵容倾向 · 质变装备 · 必Ban</small></span>
+        <span>更多细调 <small class="hint-inline">阵容倾向 · 必Ban · 快照</small></span>
       </summary>
       <div class="stack-sm mt-xs">
         <div class="sub-box">
           <h3>阵容风格倾向</h3>
           <div id="preset-list" class="preset-grid"></div>
-        </div>
-        <div class="sub-box">
-          <h3>盒内英雄 · 星级与质变装备（点上方盒内头像切换对象）</h3>
-          <div id="hero-editor" class="muted">点击上方盒内任意英雄可细调星级与穿鞋/香水/异材/天女头。</div>
         </div>
         <div class="sub-box">
           <div class="card-head">
@@ -243,6 +254,6 @@
   </dialog>
 
   <div id="toast" class="toast" role="status"></div>
-  <script src="/app.js?v=20261222-4"></script>
+  <script src="/app.js?v=20261222-5"></script>
 </body>
 </html>

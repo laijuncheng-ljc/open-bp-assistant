@@ -316,6 +316,20 @@ class PersonalizedEvaluator:
         delta += steady_factor * (safety_bits * 0.12 - (avg_complexity - 0.5) * 0.65)
         if tag_counts.get("high_variance", 0):
             delta -= steady_factor * 0.12 * min(tag_counts["high_variance"], 2)
+        if tag_counts.get("stable_stat", 0):
+            delta += steady_factor * 0.08 * min(tag_counts["stable_stat"], 2)
+
+        # Lightweight map-type synergy for own key gear & enchantments.
+        rush_gear_ids = {"tiara_wind", "dog_boots", "acc_boots", "enchant_breeze", "enchant_rough_sea"}
+        poke_gear_ids = {"butterfly_range_staff", "weapon_range_staff", "enchant_clock", "enchant_magic"}
+        if self.map_id_int in {11, 15, 16, 18}:
+            rush_gear_hits = sum(1 for a in members if any(v in rush_gear_ids for v in self.hero_variants[a]))
+            if rush_gear_hits:
+                delta += 0.045 * min(rush_gear_hits, 2)
+        elif self.map_id_int in {12, 13, 14, 17}:
+            poke_gear_hits = sum(1 for a in members if any(v in poke_gear_ids for v in self.hero_variants[a]))
+            if poke_gear_hits:
+                delta += 0.045 * min(poke_gear_hits, 2)
         return delta
 
     def _enemy_personal_delta(self, members: tuple[int, ...]) -> float:

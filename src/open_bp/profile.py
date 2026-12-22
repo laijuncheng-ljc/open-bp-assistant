@@ -230,6 +230,65 @@ class UserProfile:
             "updated_at": self.updated_at,
         }
 
+    def export_portable_dict(self, pack: KnowledgePack | None = None) -> dict[str, Any]:
+        """Export non-sensitive box, tier, equipment, enchantment, and rule config (zero LLM/API keys)."""
+        heroes_out: dict[str, dict[str, Any]] = {}
+        export_ids = list(dict.fromkeys([int(h) for h in self.own_box] + [int(k) for k in self.heroes if str(k).isdigit()]))
+        for hid in export_ids:
+            cfg = self.heroes.get(str(hid))
+            if cfg is None and hid not in self.own_box:
+                continue
+            c = cfg or HeroConfig()
+            v_labels: list[str] = []
+            if pack is not None:
+                for vid in c.variants:
+                    spec = pack.variants_by_id.get(vid)
+                    v_labels.append(str(spec.get("label") or vid) if spec else vid)
+            heroes_out[str(hid)] = {
+                "hero_id": hid,
+                "name": pack.hero_name(hid) if pack is not None else str(hid),
+                "tier": c.tier,
+                "tier_label": TIER_LABELS.get(c.tier, c.tier),
+                "star": c.star,
+                "variants": list(c.variants),
+                "variant_labels": v_labels,
+                "note": c.note,
+            }
+        return {
+            "export_format": "open-bp-box-v1",
+            "exported_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "profile_name": self.profile_name,
+            "preset": self.preset,
+            "tolerance": self.tolerance,
+            "own_box": list(self.own_box),
+            "heroes": heroes_out,
+            "must_ban": list(self.must_ban),
+            "rules_overlay": [r.as_dict() for r in self.rules_overlay],
+        }
+
+    @classmethod
+    def from_portable_import(
+        cls,
+        raw: dict[str, Any],
+        pack: KnowledgePack,
+        *,
+        current_llm_settings: dict[str, Any],
+    ) -> "UserProfile":
+        """Import a portable or full profile dict while strictly preserving current local LLM/API settings."""
+        if not isinstance(raw, dict):
+            raise ValueError("导入配置格式无效：需要 JSON 对象。")
+        cleaned = dict(raw)
+        cleaned.pop("llm_settings", None)
+        cleaned["llm_settings"] = dict(current_llm_settings)
+        # Support hero keys exported as either {"37": {...}} or [{"hero_id": 37, ...}]
+        if isinstance(cleaned.get("heroes"), list):
+            mapped: dict[str, Any] = {}
+            for item in cleaned["heroes"]:
+                if isinstance(item, dict) and item.get("hero_id") is not None:
+                    mapped[str(int(item["hero_id"]))] = item
+            cleaned["heroes"] = mapped
+        return cls.from_dict(cleaned, pack)
+
     @classmethod
     def from_dict(cls, raw: dict[str, Any], pack: KnowledgePack | None = None) -> "UserProfile":
         valid_variants = set(pack.variants_by_id.keys()) if pack else None
@@ -358,6 +417,38 @@ class UserProfile:
         if diff:
             self.updated_at = time.time()
         return diff
+
+
+def suggest_default_variants_for_hero(hero_id: int, pack: KnowledgePack) -> list[str]:
+    """Return sensible default gear & enchantment variant IDs for a hero based on iconic builds & role tags."""
+    hid = int(hero_id)
+    iconic: dict[int, list[str]] = {
+        37: ["dog_boots", "enchant_thorns"],
+        99261: ["butterfly_range_staff", "enchant_clock"],
+        99285: ["tiara_wind", "enchant_breeze"],
+        99237: ["tiara_wind", "enchant_breeze"],
+        99229: ["tiara_wind", "enchant_breeze"],
+        99248: ["tiara_wind", "enchant_breeze"],
+        99293: ["enchant_full_moon", "anti_silence_accessory"],
+        100: ["enchant_full_moon", "anti_silence_accessory"],
+        29: ["enchant_full_moon", "anti_silence_accessory"],
+        56: ["enchant_full_moon", "anti_silence_accessory"],
+    }
+    if hid in iconic:
+        candidates = iconic[hid]
+    else:
+        tags = set((pack.hero_profiles.get(hid) or {}).get("tags") or [])
+        if "tank" in tags:
+            candidates = ["enchant_thorns", "acc_survival_guard"]
+        elif "healer" in tags:
+            candidates = ["enchant_crystal", "anti_silence_accessory"]
+        elif "control" in tags or "aoe" in tags:
+            candidates = ["enchant_clock"]
+        elif "rush" in tags or "burst" in tags:
+            candidates = ["enchant_breeze", "acc_burst_emblem"]
+        else:
+            candidates = ["enchant_full_moon"]
+    return [v for v in candidates if v in pack.variants_by_id]
 
 
 def make_default_profile(pack: KnowledgePack) -> UserProfile:

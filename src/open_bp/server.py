@@ -20,7 +20,7 @@ from .llm_calibrator import (
     sanitize_patch,
 )
 from .mock_drill import build_deterministic_drill_patch, generate_drills
-from .profile import ProfileStore, TIER_LABELS, UserProfile
+from .profile import ProfileStore, TIER_LABELS, UserProfile, suggest_default_variants_for_hero
 from .rules import BP_RULES
 from .solver import solve, solve_dual_modes
 from .vision import (
@@ -203,6 +203,23 @@ def make_handler(ctx: AppContext):
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "未校准该英雄模板"})
                     return
 
+                if path == "/api/profile/export":
+                    with ctx.lock:
+                        profile = ctx.store.load()
+                        payload = json.dumps(
+                            profile.export_portable_dict(ctx.pack),
+                            ensure_ascii=False,
+                            indent=2,
+                        ).encode("utf-8")
+                    self.send_response(HTTPStatus.OK)
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.send_header("Content-Disposition", 'attachment; filename="open-bp-box-config.json"')
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(payload)
+                    return
+
                 if path == "/api/drills":
                     with ctx.lock:
                         profile = ctx.store.load()
@@ -259,6 +276,55 @@ def make_handler(ctx: AppContext):
                                 "ok": True,
                                 "snapshot_id": snap_id,
                                 "diff": diff,
+                                "profile": profile.as_dict(redact_key=True),
+                                "snapshots": ctx.store.list_snapshots(),
+                            },
+                        )
+                    return
+
+                if path == "/api/profile/import":
+                    with ctx.lock:
+                        current = ctx.store.load()
+                        raw_import = body.get("data") if isinstance(body, dict) and "data" in body else body
+                        if isinstance(raw_import, str):
+                            raw_import = json.loads(raw_import)
+                        updated = UserProfile.from_portable_import(
+                            raw_import,
+                            ctx.pack,
+                            current_llm_settings=current.llm_settings,
+                        )
+                        snap_id = ctx.store.save(updated, snapshot_reason="import")
+                        self._send_json(
+                            HTTPStatus.OK,
+                            {
+                                "ok": True,
+                                "snapshot_id": snap_id,
+                                "profile": updated.as_dict(redact_key=True),
+                                "snapshots": ctx.store.list_snapshots(),
+                            },
+                        )
+                    return
+
+                if path == "/api/profile/auto-gear":
+                    overwrite = bool(body.get("overwrite", False))
+                    with ctx.lock:
+                        profile = ctx.store.load()
+                        filled = 0
+                        for hid in profile.own_box:
+                            cfg = profile.hero_config(hid)
+                            if overwrite or not cfg.variants:
+                                suggested = suggest_default_variants_for_hero(hid, ctx.pack)
+                                if suggested and suggested != cfg.variants:
+                                    cfg.variants = suggested
+                                    profile.heroes[str(int(hid))] = cfg
+                                    filled += 1
+                        snap_id = ctx.store.save(profile, snapshot_reason="auto_gear") if filled else None
+                        self._send_json(
+                            HTTPStatus.OK,
+                            {
+                                "ok": True,
+                                "filled_count": filled,
+                                "snapshot_id": snap_id,
                                 "profile": profile.as_dict(redact_key=True),
                                 "snapshots": ctx.store.list_snapshots(),
                             },

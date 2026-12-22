@@ -15,11 +15,108 @@
   let fixTarget = null;
   let activeView = 'bp';
   let activeBrushTier = null; // null = click cycles tag; or 'core' | 'playable' | 'fallback' | 'pure_bait'
+  let activeGearBrush = null; // variant_id for 1-click enchant/gear paint across the 15-hero box
   let activePoolFilter = 'hot';
   let autoSaveTimer = null;
   let currentVisionFrameId = 0;
   let draftSlotOrigins = [Array(15).fill(null), Array(15).fill(null)];
   const capturedSideCache = { 0: { ids: null, hits: 0 }, 1: { ids: null, hits: 0 } };
+
+  const QUICK_GEAR_BRUSH_IDS = [
+    'enchant_breeze', 'enchant_clock', 'enchant_full_moon', 'enchant_rough_sea',
+    'enchant_thorns', 'tiara_wind', 'acc_boots', 'weapon_range_staff', 'anti_silence_accessory',
+  ];
+
+  function variantSpec(vid) {
+    return (boot.variants || []).find((v) => v.variant_id === vid) || null;
+  }
+
+  function variantShortLabel(vid) {
+    const spec = variantSpec(vid);
+    if (!spec) return '';
+    if (spec.short_label) return spec.short_label;
+    return String(spec.label || vid).replace(/^[^·]*·\s*/, '').slice(0, 3);
+  }
+
+  function heroGearSummary(cfg) {
+    const vids = (cfg && cfg.variants) || [];
+    if (!vids.length) return '';
+    const enchant = vids.find((v) => (variantSpec(v) || {}).category === 'enchant');
+    const gear = vids.filter((v) => v !== enchant);
+    const parts = [];
+    if (enchant) parts.push(variantShortLabel(enchant));
+    gear.slice(0, 1).forEach((v) => parts.push(variantShortLabel(v)));
+    if (gear.length > 1) parts.push(`+${gear.length - 1}`);
+    return parts.filter(Boolean).join('·');
+  }
+
+  function toggleVariantOnHero(hid, vid, forceOn = null) {
+    const spec = variantSpec(vid);
+    if (!spec) return false;
+    if (!spec.universal && !(spec.applies_to_heroes || []).map(Number).includes(Number(hid))) {
+      return false;
+    }
+    const cfg = heroConfig(hid);
+    cfg.variants = Array.isArray(cfg.variants) ? cfg.variants.slice() : [];
+    const hasNow = cfg.variants.includes(vid);
+    const nextOn = forceOn === null ? !hasNow : Boolean(forceOn);
+    if (nextOn) {
+      if (spec.exclusive_group) {
+        const sameGrp = new Set(
+          (boot.variants || [])
+            .filter((v) => v.exclusive_group === spec.exclusive_group)
+            .map((v) => v.variant_id)
+        );
+        cfg.variants = cfg.variants.filter((x) => !sameGrp.has(x));
+      }
+      if (!cfg.variants.includes(vid)) cfg.variants.push(vid);
+    } else {
+      cfg.variants = cfg.variants.filter((x) => x !== vid);
+    }
+    return true;
+  }
+
+  function buildComboPresetsForHero(hid) {
+    const hTags = new Set(((boot.hero_profiles && boot.hero_profiles[String(hid)]) || {}).tags || []);
+    const combos = [];
+    if (Number(hid) === 37) {
+      combos.push({ label: '穿鞋强开', variants: ['dog_boots', 'enchant_breeze'] });
+      combos.push({ label: '穿鞋反伤', variants: ['dog_boots', 'enchant_thorns'] });
+      combos.push({ label: '香水阵地', variants: ['dog_perfume', 'enchant_tree'] });
+      return combos;
+    }
+    if (Number(hid) === 99261) {
+      combos.push({ label: '异材时钟', variants: ['butterfly_range_staff', 'enchant_clock'] });
+      combos.push({ label: '异材清风', variants: ['butterfly_range_staff', 'enchant_breeze'] });
+      combos.push({ label: '爆发满月', variants: ['butterfly_burst', 'enchant_full_moon'] });
+      return combos;
+    }
+    if (hTags.has('wind_carrier')) {
+      combos.push({ label: '天女清风', variants: ['tiara_wind', 'enchant_breeze'] });
+      combos.push({ label: '天女时钟', variants: ['tiara_wind', 'enchant_clock'] });
+    }
+    if (hTags.has('tank')) {
+      combos.push({ label: '荆棘保命', variants: ['enchant_thorns', 'acc_survival_guard'] });
+      combos.push({ label: '钢铁抗压', variants: ['enchant_steel', 'head_anti_aoe'] });
+    }
+    if (hTags.has('healer')) {
+      combos.push({ label: '水晶防沉默', variants: ['enchant_crystal', 'anti_silence_accessory'] });
+      combos.push({ label: '满月防沉默', variants: ['enchant_full_moon', 'anti_silence_accessory'] });
+    }
+    if (hTags.has('control') || hTags.has('aoe')) {
+      combos.push({ label: '时钟长手', variants: ['enchant_clock', 'weapon_range_staff'] });
+      combos.push({ label: '魔术压血', variants: ['enchant_magic', 'acc_burst_emblem'] });
+    }
+    if (hTags.has('rush') || hTags.has('burst')) {
+      combos.push({ label: '清风爆发', variants: ['enchant_breeze', 'acc_burst_emblem'] });
+      combos.push({ label: '怒涛增速', variants: ['enchant_rough_sea', 'acc_boots'] });
+    }
+    if (!combos.length) {
+      combos.push({ label: '满月稳健', variants: ['enchant_full_moon'] });
+      combos.push({ label: '清风提速', variants: ['enchant_breeze'] });
+    }
+    return combos.slice(0, 3);
+  }
 
   function resetSlotOrigins(side = null) {
     if (side === 0 || side === 1) {
@@ -446,6 +543,18 @@
     }, 320);
   }
 
+  function updateBrushTip() {
+    const tip = $('cfg-brush-tip');
+    if (!tip) return;
+    if (activeBrushTier) {
+      tip.textContent = `已锁定「${tierMeta(activeBrushTier).title}」画笔：点下方盒内头像即可一键设为该标签（再点取消）`;
+    } else if (activeGearBrush) {
+      tip.textContent = `已锁定「${variantShortLabel(activeGearBrush)}」连刷：点盒内头像一键装上/卸下（同部位自动替换）`;
+    } else {
+      tip.textContent = '点上方标签或装备可锁定连刷；未锁定时点头像查看配装、点标签切换四档';
+    }
+  }
+
   function renderBrushBar() {
     const bar = $('cfg-brush-bar');
     if (!bar) return;
@@ -459,13 +568,29 @@
       btn.onclick = () => {
         const k = btn.dataset.brush;
         activeBrushTier = activeBrushTier === k ? null : k;
+        if (activeBrushTier) activeGearBrush = null;
         renderBrushBar();
-        const tip = $('cfg-brush-tip');
-        if (tip) {
-          tip.textContent = activeBrushTier
-            ? `已锁定「${tierMeta(activeBrushTier).title}」画笔：点下方盒内头像即可一键设为该标签（再点取消锁定）`
-            : '点上方四档标准可锁定连刷标签；也可直接点击盒内头像切换标签';
-        }
+        renderGearBrushBar();
+        updateBrushTip();
+      };
+    });
+  }
+
+  function renderGearBrushBar() {
+    const bar = $('cfg-gear-brush-bar');
+    if (!bar) return;
+    const ids = QUICK_GEAR_BRUSH_IDS.filter((vid) => variantSpec(vid));
+    bar.innerHTML = ids.map((vid) => `
+      <button type="button" class="gear-brush-pill${activeGearBrush === vid ? ' active' : ''}" data-gear-brush="${esc(vid)}" title="${esc((variantSpec(vid) || {}).label || vid)}">${esc(variantShortLabel(vid))}</button>
+    `).join('');
+    bar.querySelectorAll('[data-gear-brush]').forEach((btn) => {
+      btn.onclick = () => {
+        const vid = btn.dataset.gearBrush;
+        activeGearBrush = activeGearBrush === vid ? null : vid;
+        if (activeGearBrush) activeBrushTier = null;
+        renderBrushBar();
+        renderGearBrushBar();
+        updateBrushTip();
       };
     });
   }
@@ -487,12 +612,14 @@
       if (hid) {
         const cfg = heroConfig(hid);
         const tm = tierMeta(cfg.tier);
+        const gTxt = heroGearSummary(cfg);
         cells.push(`
-          <div class="cfg-slot tier-${cfg.tier}${selectedHeroId === hid ? ' selected-focus' : ''}" data-box-hid="${hid}" title="点击切换四档标签（偏好 / 正常 / 低练度 / 绝不用）">
+          <div class="cfg-slot tier-${cfg.tier}${selectedHeroId === hid ? ' selected-focus' : ''}" data-box-hid="${hid}" title="${esc(heroName(hid))}${gTxt ? ' · ' + esc(gTxt) : ''}（点头像看配装，点标签切四档）">
             <button type="button" class="slot-del" data-del-hid="${hid}" title="从盒子移出">×</button>
             <div class="slot-face">${heroAvatarHtml(hid)}</div>
             <span class="slot-name">${esc(heroName(hid))}</span>
-            <span class="slot-tag ${cfg.tier}">${esc(tm.short)}</span>
+            <span class="slot-gear-mini">${esc(gTxt)}</span>
+            <span class="slot-tag ${cfg.tier}" data-cycle-tier="${hid}" title="点击切换四档标签">${esc(tm.short)}</span>
           </div>
         `);
       } else {
@@ -514,9 +641,10 @@
       };
     });
 
-    grid.querySelectorAll('[data-box-hid]').forEach((el) => {
-      el.onclick = () => {
-        const hid = Number(el.dataset.boxHid);
+    grid.querySelectorAll('[data-cycle-tier]').forEach((tagEl) => {
+      tagEl.onclick = (e) => {
+        e.stopPropagation();
+        const hid = Number(tagEl.dataset.cycleTier);
         selectedHeroId = hid;
         const cfg = heroConfig(hid);
         if (activeBrushTier) {
@@ -531,6 +659,30 @@
         renderPoolGrid();
         renderHeroEditor();
         scheduleAutoSave('set_tier');
+      };
+    });
+
+    grid.querySelectorAll('[data-box-hid]').forEach((el) => {
+      el.onclick = () => {
+        const hid = Number(el.dataset.boxHid);
+        selectedHeroId = hid;
+        const cfg = heroConfig(hid);
+        if (activeBrushTier) {
+          cfg.tier = activeBrushTier;
+          if (cfg.tier === 'fallback' && cfg.star > 4) cfg.star = 4;
+          if (cfg.tier === 'pure_bait' && cfg.star > 4) cfg.star = 3;
+          scheduleAutoSave('set_tier');
+        } else if (activeGearBrush) {
+          const changed = toggleVariantOnHero(hid, activeGearBrush);
+          if (changed) {
+            scheduleAutoSave('paint_gear');
+          } else {
+            toast(`${heroName(hid)} 不适用「${variantShortLabel(activeGearBrush)}」`);
+          }
+        }
+        renderOwnBoxGrid();
+        renderPoolGrid();
+        renderHeroEditor();
       };
     });
 
@@ -649,6 +801,8 @@
 
   function renderConfigWorkspace() {
     renderBrushBar();
+    renderGearBrushBar();
+    updateBrushTip();
     renderOwnBoxGrid();
     renderFilterBar();
     renderPoolGrid();
@@ -658,51 +812,93 @@
 
   function renderHeroEditor() {
     const box = $('hero-editor');
+    if (!box) return;
     if (!selectedHeroId) {
-      box.textContent = '点击上方任意英雄调整星级与质变装备。';
+      box.textContent = '点击上方盒内任意英雄，快速切换推荐套路、附魔与关键装备。';
       return;
     }
     const hid = selectedHeroId;
     const cfg = heroConfig(hid);
-    const variants = (boot.variants || []).filter(
+    const applicable = (boot.variants || []).filter(
       (v) => v.universal || (v.applies_to_heroes || []).map(Number).includes(hid)
     );
+    const enchants = applicable.filter((v) => v.category === 'enchant');
+    const gearItems = applicable.filter((v) => v.category !== 'enchant');
+    const combos = buildComboPresetsForHero(hid);
     const tierOptions = TIERS.map((t) => `<option value="${t.key}" ${cfg.tier === t.key ? 'selected' : ''}>${t.title}</option>`).join('');
     const starOptions = [6, 5, 4, 3].map((s) => `<option value="${s}" ${cfg.star === s ? 'selected' : ''}>${s}★</option>`).join('');
+    const curVars = new Set(cfg.variants || []);
 
     box.innerHTML = `
-      <div class="inline-form wrap">
+      <div class="loadout-hero-head">
         <div class="mini-face">${heroAvatarHtml(hid)}</div>
         <strong>${esc(heroName(hid))}</strong>
         <select id="ed-tier">${tierOptions}</select>
         <select id="ed-star">${starOptions}</select>
-        <input type="text" id="ed-note" value="${esc(cfg.note || '')}" placeholder="备注" style="flex:1;min-width:80px">
+        <input type="text" id="ed-note" value="${esc(cfg.note || '')}" placeholder="备注（如：双防偏脆）" style="flex:1;min-width:84px">
       </div>
-      ${variants.map((v) => `
-        <label class="variant-check">
-          <input type="checkbox" data-vid="${esc(v.variant_id)}" data-group="${esc(v.exclusive_group || '')}" ${(cfg.variants || []).includes(v.variant_id) ? 'checked' : ''}>
-          <span><strong>${esc(v.label)}</strong></span>
-        </label>`).join('')}
+      <div class="loadout-section">
+        <span class="loadout-label">一键套路</span>
+        <div class="loadout-pills">
+          ${combos.map((c, idx) => `<button type="button" class="combo-pill" data-combo-idx="${idx}">${esc(c.label)}</button>`).join('')}
+          <button type="button" class="loadout-pill" id="btn-ed-clear-gear">清空配装</button>
+        </div>
+      </div>
+      <div class="loadout-section">
+        <span class="loadout-label">附魔（单选互斥）</span>
+        <div class="loadout-pills">
+          ${enchants.map((v) => `
+            <button type="button" class="loadout-pill${curVars.has(v.variant_id) ? ' active' : ''}" data-toggle-vid="${esc(v.variant_id)}" title="${esc(v.tactical_note || v.label)}">${esc(variantShortLabel(v.variant_id))}</button>
+          `).join('')}
+        </div>
+      </div>
+      <div class="loadout-section">
+        <span class="loadout-label">关键装备（同部位互斥）</span>
+        <div class="loadout-pills">
+          ${gearItems.map((v) => `
+            <button type="button" class="loadout-pill${curVars.has(v.variant_id) ? ' active' : ''}" data-toggle-vid="${esc(v.variant_id)}" title="${esc(v.tactical_note || v.label)}">${esc(variantShortLabel(v.variant_id))}</button>
+          `).join('')}
+        </div>
+      </div>
     `;
-    $('ed-tier').onchange = (e) => { cfg.tier = e.target.value; renderTierBoard(); };
-    $('ed-star').onchange = (e) => { cfg.star = Number(e.target.value); renderTierBoard(); };
-    $('ed-note').oninput = (e) => { cfg.note = e.target.value; };
-    box.querySelectorAll('input[data-vid]').forEach((cb) => {
-      cb.onchange = () => {
-        const vid = cb.dataset.vid;
-        const grp = cb.dataset.group;
-        cfg.variants = cfg.variants || [];
-        if (cb.checked) {
-          if (grp) {
-            const sameGrp = new Set(variants.filter((v) => v.exclusive_group === grp).map((v) => v.variant_id));
-            cfg.variants = cfg.variants.filter((x) => !sameGrp.has(x));
-          }
-          if (!cfg.variants.includes(vid)) cfg.variants.push(vid);
-        } else {
-          cfg.variants = cfg.variants.filter((x) => x !== vid);
-        }
+    $('ed-tier').onchange = (e) => {
+      cfg.tier = e.target.value;
+      renderTierBoard();
+      scheduleAutoSave('edit_tier');
+    };
+    $('ed-star').onchange = (e) => {
+      cfg.star = Number(e.target.value);
+      renderTierBoard();
+      scheduleAutoSave('edit_star');
+    };
+    $('ed-note').oninput = (e) => {
+      cfg.note = e.target.value;
+      scheduleAutoSave('edit_note');
+    };
+    $('btn-ed-clear-gear').onclick = () => {
+      cfg.variants = [];
+      renderHeroEditor();
+      renderTierBoard();
+      scheduleAutoSave('clear_hero_gear');
+    };
+    box.querySelectorAll('button[data-combo-idx]').forEach((btn) => {
+      btn.onclick = () => {
+        const combo = combos[Number(btn.dataset.comboIdx)];
+        if (!combo) return;
+        cfg.variants = [];
+        combo.variants.forEach((vid) => toggleVariantOnHero(hid, vid, true));
         renderHeroEditor();
         renderTierBoard();
+        scheduleAutoSave('apply_combo');
+        toast(`已为 ${heroName(hid)} 套用「${combo.label}」`);
+      };
+    });
+    box.querySelectorAll('button[data-toggle-vid]').forEach((btn) => {
+      btn.onclick = () => {
+        toggleVariantOnHero(hid, btn.dataset.toggleVid);
+        renderHeroEditor();
+        renderTierBoard();
+        scheduleAutoSave('edit_gear');
       };
     });
   }
@@ -915,6 +1111,77 @@
       scheduleAutoSave('clear_box');
       toast('已清空盒子，请从下方点选头像加入');
     };
+    if ($('btn-cfg-auto-gear')) {
+      $('btn-cfg-auto-gear').onclick = async () => {
+        try {
+          await saveProfile('before_auto_gear');
+          const res = await api('/api/profile/auto-gear', 'POST', { overwrite: false });
+          profile = res.profile;
+          boot.snapshots = res.snapshots;
+          renderConfigWorkspace();
+          toast(res.filled_count ? `已为 ${res.filled_count} 名英雄智能填充默认附魔与装备` : '盒内英雄均已有配装，未覆盖');
+        } catch (err) {
+          toast(err.message || '智能配装失败');
+        }
+      };
+    }
+    if ($('btn-cfg-export')) {
+      $('btn-cfg-export').onclick = async () => {
+        try {
+          await saveProfile('before_export');
+          const res = await fetch('/api/profile/export', { cache: 'no-store' });
+          if (!res.ok) throw new Error(`导出失败 (HTTP ${res.status})`);
+          const text = await res.text();
+          let downloaded = false;
+          try {
+            const blob = new Blob([text], { type: 'application/json;charset=utf-8' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = 'open-bp-box-config.json';
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            downloaded = true;
+          } catch {
+            downloaded = false;
+          }
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).catch(() => {});
+          }
+          toast(downloaded ? '已导出 open-bp-box-config.json（不含密钥）' : '已复制配置 JSON 到剪贴板（不含密钥）');
+        } catch (err) {
+          toast(err.message || '导出失败');
+        }
+      };
+    }
+    if ($('btn-cfg-import') && $('cfg-import-file')) {
+      $('btn-cfg-import').onclick = () => {
+        $('cfg-import-file').value = '';
+        $('cfg-import-file').click();
+      };
+      $('cfg-import-file').onchange = (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = async () => {
+          try {
+            const data = JSON.parse(String(reader.result || '{}'));
+            const res = await api('/api/profile/import', 'POST', { data });
+            profile = res.profile;
+            boot.snapshots = res.snapshots;
+            selectedHeroId = (profile.own_box && profile.own_box[0]) || null;
+            renderConfigWorkspace();
+            renderTopStatus();
+            toast(`已导入 ${profile.own_box.length} 名英雄配置（保留本机密钥设置）`);
+          } catch (err) {
+            toast(`导入失败：${err.message || 'JSON 格式错误'}`);
+          }
+        };
+        reader.readAsText(file, 'utf-8');
+      };
+    }
     $('btn-cfg-from-draft').onclick = () => {
       const ownDraftIds = (draftState.boxes[draftState.side] || []).map(Number).filter((h) => h > 0 && h < 900000);
       if (!ownDraftIds.length) {

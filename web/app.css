@@ -506,6 +506,92 @@ textarea { width: 100%; resize: vertical; font-family: inherit; }
 .slot-tag.playable { background: rgba(136, 157, 184, 0.16); color: #c7d5e8; }
 .slot-tag.fallback { background: rgba(244, 183, 64, 0.2); color: var(--warn); }
 .slot-tag.pure_bait { background: rgba(240, 106, 106, 0.22); color: var(--danger); }
+.cfg-head-wrap { flex-wrap: wrap; gap: 5px; }
+.cfg-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.slot-gear-mini {
+  font-size: 9px;
+  color: #9ed7d2;
+  line-height: 1.1;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-height: 10px;
+}
+.gear-brush-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+.gear-brush-pill {
+  border: 1px solid var(--border);
+  background: #101824;
+  color: var(--muted);
+  border-radius: 99px;
+  padding: 2px 7px;
+  font-size: 10px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.gear-brush-pill:hover { color: var(--text); border-color: rgba(71, 224, 210, 0.45); }
+.gear-brush-pill.active {
+  background: rgba(183, 148, 244, 0.2);
+  color: #e4d4ff;
+  border-color: var(--adv);
+  box-shadow: 0 0 0 1px var(--adv);
+  font-weight: 700;
+}
+.loadout-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+}
+.loadout-label {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--muted);
+}
+.loadout-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.loadout-pill {
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: #c8d6e8;
+  border-radius: 5px;
+  padding: 2px 7px;
+  font-size: 10px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.loadout-pill:hover { border-color: var(--ally); color: var(--text); }
+.loadout-pill.active {
+  background: var(--ally-bg);
+  color: var(--ally);
+  border-color: var(--ally);
+  font-weight: 700;
+}
+.combo-pill {
+  border: 1px solid rgba(183, 148, 244, 0.45);
+  background: var(--adv-bg);
+  color: #dcc8ff;
+  border-radius: 99px;
+  padding: 2px 8px;
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.combo-pill:hover { border-color: var(--adv); background: rgba(183, 148, 244, 0.24); }
+.loadout-hero-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
 
 /* Lineup Filter Pills & Hero Avatar Picker Pool */
 .filter-pills {
