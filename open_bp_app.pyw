@@ -54,6 +54,7 @@ def _run_self_test(report_path: str) -> int:
                 with opener.open(f"{base}/api/health", timeout=10) as r:
                     health = json.loads(r.read().decode("utf-8"))
                 report["template_count"] = int(health.get("template_count") or 0)
+                report["skin_template_count"] = int(health.get("skin_template_count") or 0)
                 report["vision_available"] = bool(health.get("vision_available"))
                 expected_heroes = len(ctx.pack.catalog.get("heroes") or {})
                 report["expected_heroes"] = expected_heroes
@@ -97,6 +98,7 @@ def _run_self_test(report_path: str) -> int:
 
         report["ok"] = bool(
             int(report["template_count"]) >= int(report.get("expected_heroes") or 277)
+            and int(report.get("skin_template_count") or 0) >= 500
             and report.get("vision_available")
             and report["portrait_ok"]
             and report["solve_ok"]

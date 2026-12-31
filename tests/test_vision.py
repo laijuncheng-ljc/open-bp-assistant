@@ -4,11 +4,14 @@ import io
 import tempfile
 import unittest
 
+from open_bp.knowledge import default_pack_dir
+from open_bp.server import default_portraits_dir
 from open_bp.vision import (
     VISION_AVAILABLE,
     RoiLayout,
     TemplateLibrary,
     detect_symmetric_landmarks,
+    load_skin_feature_bank,
     recognize_image,
     render_annotated_preview_b64,
 )
@@ -98,6 +101,29 @@ class TestVision(unittest.TestCase):
         c0_outer = 0.5 * (lm["side_0"][0][0] + lm["side_0"][0][2])
         c1_outer = 0.5 * (lm["side_1"][2][0] + lm["side_1"][2][2])
         self.assertAlmostEqual((c0_outer + c1_outer) * 0.5, lm["x_axis"], delta=0.005)
+
+    def test_builtin_skin_feature_bank_covers_sp_and_skins(self) -> None:
+        pack_dir = default_pack_dir()
+        bank_path = pack_dir / "skin_templates.dat"
+        self.assertTrue(bank_path.is_file())
+        hids, mat = load_skin_feature_bank(bank_path)
+        self.assertGreaterEqual(len(hids), 500)
+        self.assertEqual(mat.shape[0], len(hids))
+        # Tiaris (29) SP + 7 skins and Rachel (56) SP + skins must all be present in the bank
+        self.assertGreaterEqual(hids.count(29), 8)
+        self.assertGreaterEqual(hids.count(56), 5)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            lib = TemplateLibrary(
+                tmp,
+                builtin_dir=default_portraits_dir(pack_dir),
+                skin_bank_path=bank_path,
+            )
+            self.assertGreaterEqual(len(lib.list_hero_ids()), 277)
+            self.assertEqual(lib.skin_template_count, len(hids))
+            mat_hids, full_mat = lib._matrix_bundle()
+            self.assertEqual(len(mat_hids), len(lib.list_hero_ids()) + len(hids))
+            self.assertEqual(full_mat.shape[0], len(mat_hids))
 
 
 if __name__ == "__main__":

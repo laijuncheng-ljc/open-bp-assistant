@@ -56,7 +56,10 @@ def main() -> int:
             )
             if not is_builtin_portrait:
                 issues.append(f"Unexpected asset/binary file: {rel}")
-        if path.suffix.lower() == ".dat" and rel.as_posix() != "knowledge_pack/model.dat":
+        if path.suffix.lower() == ".dat" and rel.as_posix() not in (
+            "knowledge_pack/model.dat",
+            "knowledge_pack/skin_templates.dat",
+        ):
             issues.append(f"Unexpected data file: {rel}")
 
         if path.suffix.lower() in (".py", ".pyw"):

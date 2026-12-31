@@ -103,6 +103,7 @@ class AppContext:
         self.templates = TemplateLibrary(
             self.data_dir / "cv_templates",
             builtin_dir=default_portraits_dir(self.pack.pack_dir),
+            skin_bank_path=self.pack.pack_dir / "skin_templates.dat",
         )
         self.lock = threading.Lock()
         self.ui_ready = threading.Event()
@@ -178,6 +179,7 @@ def make_handler(ctx: AppContext):
                             "pack": ctx.pack.public_metadata(),
                             "vision_available": VISION_AVAILABLE,
                             "template_count": len(ctx.templates.list_hero_ids()),
+                            "skin_template_count": ctx.templates.skin_template_count,
                         },
                     )
                     return
@@ -210,6 +212,7 @@ def make_handler(ctx: AppContext):
                                     "available": VISION_AVAILABLE,
                                     "layout": layout.as_dict(),
                                     "templates": ctx.templates.list_hero_ids(),
+                                    "skin_template_count": ctx.templates.skin_template_count,
                                 },
                                 "desktop": {
                                     "enabled": ctx.desktop_mode,
@@ -479,12 +482,15 @@ def make_handler(ctx: AppContext):
                         raise ValueError("请提供 image_base64、capture_window=true 或 capture_screen=true")
                     layout = RoiLayout.load(ctx.layout_path)
                     threshold = float(body.get("threshold", 0.35))
+                    with ctx.lock:
+                        own_box_ids = list(ctx.store.load().own_box)
                     res = recognize_image(
                         img_bytes,
                         layout,
                         ctx.templates,
                         threshold=threshold,
                         preferred_hero_ids=ctx.pack.active_weight_heroes(),
+                        own_box_hero_ids=own_box_ids,
                         map_signatures=ctx.pack.catalog.get("map_signatures"),
                         map_names=ctx.pack.catalog.get("maps"),
                     )

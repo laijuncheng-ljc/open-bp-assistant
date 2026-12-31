@@ -11,7 +11,9 @@ import ctypes
 import ctypes.wintypes as wt
 import io
 import json
+import struct
 import sys
+import zlib
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -408,17 +410,68 @@ def _hero_id_from_stem(stem: str) -> int | None:
     return int(head) if head.isdigit() else None
 
 
-class TemplateLibrary:
-    """Built-in hero portraits with user-owned local overrides and skin templates."""
+def load_skin_feature_bank(path: str | Path) -> tuple[list[int], Any]:
+    """Load compact zlib-compressed int8 OBS1 built-in SP/skin feature bank."""
+    if not VISION_AVAILABLE:
+        return [], None
+    bank_path = Path(path)
+    if not bank_path.is_file():
+        return [], None
+    raw = zlib.decompress(bank_path.read_bytes())
+    if len(raw) < 12 or raw[:4] != b"OBS1":
+        raise ValueError(f"Invalid skin feature bank header: {bank_path.name}")
+    n_items, feat_dim = struct.unpack_from("<II", raw, 4)
+    if n_items == 0 or feat_dim == 0:
+        return [], None
+    off = 12
+    hids_end = off + 4 * n_items
+    scales_end = hids_end + 4 * n_items
+    q_end = scales_end + n_items * feat_dim
+    if q_end != len(raw):
+        raise ValueError(f"Skin feature bank length mismatch: {bank_path.name}")
+    hids = np.frombuffer(raw, dtype="<u4", count=n_items, offset=off).tolist()
+    scales = np.frombuffer(raw, dtype="<f4", count=n_items, offset=hids_end)
+    q = np.frombuffer(raw, dtype=np.int8, count=n_items * feat_dim, offset=scales_end).reshape(n_items, feat_dim)
+    mat = q.astype(np.float32) * scales[:, None]
+    norms = np.maximum(np.linalg.norm(mat, axis=1, keepdims=True), 1e-6)
+    mat /= norms
+    return [int(h) for h in hids], mat
 
-    def __init__(self, templates_dir: str | Path, *, builtin_dir: str | Path | None = None):
+
+class TemplateLibrary:
+    """Built-in hero portraits, precomputed SP/skin feature bank, and user-owned local overrides."""
+
+    def __init__(
+        self,
+        templates_dir: str | Path,
+        *,
+        builtin_dir: str | Path | None = None,
+        skin_bank_path: str | Path | None = None,
+    ):
         self.templates_dir = Path(templates_dir).resolve()
         self.templates_dir.mkdir(parents=True, exist_ok=True)
         self.builtin_dir = Path(builtin_dir).resolve() if builtin_dir else None
+        self.skin_bank_path = Path(skin_bank_path).resolve() if skin_bank_path else None
         self._cache: dict[str, tuple[int, Any]] = {}
+        self._bank_loaded: bool = False
+        self._bank_hids: list[int] = []
+        self._bank_mat: Any = None
         self._matrix_key: tuple[str, ...] = ()
         self._matrix: Any = None
         self._matrix_hids: list[int] = []
+
+    def _load_skin_bank(self) -> tuple[list[int], Any]:
+        if self._bank_loaded:
+            return self._bank_hids, self._bank_mat
+        self._bank_loaded = True
+        if self.skin_bank_path is not None and self.skin_bank_path.is_file():
+            self._bank_hids, self._bank_mat = load_skin_feature_bank(self.skin_bank_path)
+        return self._bank_hids, self._bank_mat
+
+    @property
+    def skin_template_count(self) -> int:
+        hids, _ = self._load_skin_bank()
+        return len(hids)
 
     def iter_template_files(self) -> list[Path]:
         by_name: dict[str, Path] = {}
@@ -495,8 +548,9 @@ class TemplateLibrary:
 
     def _matrix_bundle(self) -> tuple[list[int], Any]:
         files = self.iter_template_files()
-        keys = tuple(str(p) for p in files)
-        if not keys:
+        bank_hids, bank_mat = self._load_skin_bank()
+        keys = tuple(str(p) for p in files) + (f"__bank__:{len(bank_hids)}",)
+        if not files and not bank_hids:
             return [], None
         if keys == self._matrix_key and self._matrix is not None:
             return self._matrix_hids, self._matrix
@@ -514,8 +568,18 @@ class TemplateLibrary:
                 self._cache[cache_key] = cached
             hids.append(cached[0])
             vecs.append(cached[1])
+        parts: list[Any] = []
+        if vecs:
+            png_mat = np.stack(vecs, axis=0)
+            parts.append(png_mat)
+        if bank_mat is not None and bank_hids:
+            if not parts or bank_mat.shape[1] == parts[0].shape[1]:
+                parts.append(bank_mat)
+                hids.extend(bank_hids)
+        if not parts:
+            return [], None
         self._matrix_hids = hids
-        self._matrix = np.stack(vecs, axis=0)
+        self._matrix = parts[0] if len(parts) == 1 else np.concatenate(parts, axis=0)
         self._matrix_key = keys
         return self._matrix_hids, self._matrix
 
@@ -1128,6 +1192,7 @@ def recognize_image(
     *,
     threshold: float = 0.35,
     preferred_hero_ids: list[int] | set[int] | None = None,
+    own_box_hero_ids: list[int] | set[int] | None = None,
     map_signatures: dict[str, list[float]] | None = None,
     map_names: dict[str, str] | None = None,
 ) -> dict[str, Any]:
@@ -1136,6 +1201,7 @@ def recognize_image(
     lm = detect_symmetric_landmarks(img)
     eff = _resolve_effective_layout(img, layout, landmarks=lm)
     pref_set = {int(h) for h in preferred_hero_ids} if preferred_hero_ids else set()
+    own_set = {int(h) for h in own_box_hero_ids if int(h) < 900000} if own_box_hero_ids else set()
     if lm.get("ok"):
         active_target_side = 0 if lm.get("left_active") and not lm.get("right_active") else (1 if lm.get("right_active") else None)
     else:
@@ -1162,6 +1228,7 @@ def recognize_image(
         "vision_available": True,
         "image_size": list(img.size),
         "template_count": len(template_lib.list_hero_ids()),
+        "skin_template_count": template_lib.skin_template_count,
         "threshold": threshold,
         "effective_layout": eff.as_dict(),
         "symmetry_audit": symmetry_audit,
@@ -1197,42 +1264,74 @@ def recognize_image(
                 else:
                     st["status"] = "available"
 
+        use_own_prior = bool(own_set) and detected_own_side == side_idx
+        slot_raw_scores: list[dict[int, float]] = []
         slot_scores: list[dict[int, float]] = []
         slot_statuses: list[dict[str, Any]] = []
         for box, st in zip(boxes, raw_statuses):
             slot_statuses.append(st)
             if st["status"] in ("banned", "picked"):
+                slot_raw_scores.append({})
                 slot_scores.append({})
                 continue
             sc = template_lib.score_crops_multiscale(_multiscale_box_crops(img, box))
-            merged = {hid: val + (0.025 if hid in pref_set else 0.0) for hid, val in sc.items()}
+            slot_raw_scores.append(sc)
+            merged = {
+                hid: val
+                + (0.025 if hid in pref_set else 0.0)
+                + (0.045 if (use_own_prior and hid in own_set) else 0.0)
+                for hid, val in sc.items()
+            }
             slot_scores.append(merged)
 
         # On verified BP screens, inactive 55%-dimmed scroll compresses contrast slightly (~0.08 lower cosine).
         side_is_dimmed = bool(lm.get("ok")) and (
             (side_idx == 0 and lm.get("right_active")) or (side_idx == 1 and lm.get("left_active"))
         )
-        eff_threshold = min(threshold, 0.25) if side_is_dimmed else threshold
+        eff_threshold = min(threshold, 0.27) if side_is_dimmed else threshold
+
+        # Compute per-slot top-2 boosted scores for low-confidence ambiguity rejection.
+        slot_top2: list[tuple[tuple[int, float] | None, tuple[int, float] | None]] = []
+        for sc in slot_scores:
+            if not sc:
+                slot_top2.append((None, None))
+                continue
+            top2 = sorted(sc.items(), key=lambda item: -item[1])[:2]
+            slot_top2.append((top2[0], top2[1] if len(top2) > 1 else None))
 
         # Greedy unique-per-side assignment (Peak Arena boxes never duplicate heroes).
-        candidates: list[tuple[float, int, int]] = []
+        candidates: list[tuple[float, float, int, int]] = []
         for idx, sc in enumerate(slot_scores):
+            raw_sc = slot_raw_scores[idx]
+            t1, t2 = slot_top2[idx]
             for hid, val in sc.items():
-                if val >= eff_threshold:
-                    candidates.append((val, idx, hid))
+                if val < eff_threshold:
+                    continue
+                raw_val = raw_sc.get(hid, val)
+                # Reject ambiguous low-confidence ties (prevents uncalibrated skins from hijacking wrong heroes).
+                other_best = (
+                    (t2[1] if t2 is not None else 0.0)
+                    if (t1 is not None and t1[0] == hid)
+                    else (t1[1] if t1 is not None else 0.0)
+                )
+                margin = val - other_best
+                if raw_val < 0.45 and margin < 0.025 and not (use_own_prior and hid in own_set and raw_val >= 0.30):
+                    continue
+                candidates.append((val, raw_val, idx, hid))
         candidates.sort(key=lambda item: -item[0])
 
         assigned: dict[int, tuple[int, float]] = {}
         used_heroes: set[int] = set()
-        for val, idx, hid in candidates:
+        for val, raw_val, idx, hid in candidates:
             if idx in assigned or hid in used_heroes:
                 continue
-            assigned[idx] = (hid, min(1.0, val - (0.025 if hid in pref_set else 0.0)))
+            assigned[idx] = (hid, min(1.0, raw_val))
             used_heroes.add(hid)
 
         slots_out = []
         for idx, box in enumerate(boxes):
             sc = slot_scores[idx]
+            raw_sc = slot_raw_scores[idx]
             ranked = sorted(sc.items(), key=lambda item: -item[1])
             st = slot_statuses[idx]
             if idx in assigned:
@@ -1240,7 +1339,7 @@ def recognize_image(
                 matched = True
             else:
                 hid = None
-                conf = min(1.0, ranked[0][1] - (0.025 if ranked[0][0] in pref_set else 0.0)) if ranked else 0.0
+                conf = min(1.0, raw_sc.get(ranked[0][0], 0.0)) if ranked else 0.0
                 matched = False
             slots_out.append(
                 {

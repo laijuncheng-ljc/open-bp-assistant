@@ -1395,7 +1395,7 @@
       `<option value="${hid}">${esc(heroName(hid))}</option>`
     ).join('');
     $('vision-status').textContent = boot.vision.available
-      ? `本机模板 ${boot.vision.templates.length} 个`
+      ? `内置 ${boot.vision.templates.length} 英雄${boot.vision.skin_template_count ? ` · ${boot.vision.skin_template_count} 皮肤` : ''}`
       : '未安装 pillow/numpy';
 
     const s0 = boot.catalog.samples[0];
