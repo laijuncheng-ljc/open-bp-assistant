@@ -475,7 +475,9 @@
     "99292": { "tags": ["utility", "control", "healer"], "complexity": 0.65 },
     "99293": { "tags": ["long_range", "healer", "dispel", "utility"], "complexity": 0.45 },
     "99294": { "tags": ["tank", "anti_control", "rush"], "complexity": 0.40 },
-    "99295": { "tags": ["anti_guard", "burst", "rush"], "complexity": 0.55 }
+    "99295": { "tags": ["anti_guard", "burst", "rush"], "complexity": 0.55, "cold_start_proxies": [99273, 99216], "proxy_scale": 0.85 },
+    "99296": { "tags": ["rush", "anti_guard", "single_target", "burst", "dispel", "control"], "complexity": 0.62, "cold_start_proxies": [99281, 99273, 99291], "proxy_scale": 0.82 },
+    "99297": { "tags": ["burst", "single_target", "anti_guard", "rush", "dispel", "high_skill_floor"], "complexity": 0.72, "cold_start_proxies": [99272, 99291, 99273], "proxy_scale": 0.84 }
   },
   "graybox_risks": [
     {
@@ -513,6 +515,18 @@
       "title": "常见头饰经验提示：天女头起风轴",
       "risk_level": "medium",
       "note": "图鉴经验提示（非当场实测装备）：席尔娜常见兼具灵活支援与提速定位，建议保留驱散或防反位。"
+    },
+    {
+      "hero_id": 99296,
+      "title": "新英雄机制提示：炙膛突进与过护卫破装",
+      "risk_level": "high",
+      "note": "图鉴经验提示：伦伯特开局带 2 层炙膛（无视阻挡并可无视护卫），配合突进装填直线位移再动与战前驱散禁用装备，后排需留意直线站位与防秒距离。"
+    },
+    {
+      "hero_id": 99297,
+      "title": "新英雄机制提示：双姿态再动与战前固伤破壳",
+      "risk_level": "high",
+      "note": "图鉴经验提示：多娜初始刀锋姿态移动+2且近战可无视护卫，配合龙血强化与切姿态再动二连击及战前固伤破满血壳，脆皮核心需预留反制与站位纵深。"
     }
   ]
 }

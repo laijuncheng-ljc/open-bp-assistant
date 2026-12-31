@@ -144,8 +144,7 @@ def _opening_pick(root: BPState, side: int, ev: PersonalizedEvaluator, proposals
     if policy == contender:
         info["reason"] = "agreement"
         return joint, info
-    index = ev.index[policy]
-    if index is None or not ev.data["tier_rank"][index]:
+    if not ev.has_policy_support(policy):
         info["reason"] = "no_policy_support"
         return joint, info
 

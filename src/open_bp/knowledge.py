@@ -203,6 +203,34 @@ class KnowledgePack:
             raise ValueError("No sample drafts available.")
         return json.loads(json.dumps(samples[index % len(samples)]))
 
+    def active_weight_heroes(self) -> list[int]:
+        base = [int(h) for h in (self.weights.get("heroes") or [])]
+        seen = set(base)
+        catalog_ids = {int(k) for k in (self.catalog.get("heroes") or {}) if str(k).isdigit()}
+        cold_start = sorted(
+            (
+                hid
+                for hid, prof in self.hero_profiles.items()
+                if hid in catalog_ids and hid not in seen and prof.get("cold_start_proxies")
+            ),
+            reverse=True,
+        )
+        return base + cold_start
+
+    def active_ladder_heroes(self) -> list[int]:
+        base = [int(h) for h in (self.weights.get("ladder") or self.weights.get("heroes") or [])]
+        seen = set(base)
+        catalog_ids = {int(k) for k in (self.catalog.get("heroes") or {}) if str(k).isdigit()}
+        cold_start = sorted(
+            (
+                hid
+                for hid, prof in self.hero_profiles.items()
+                if hid in catalog_ids and hid not in seen and prof.get("cold_start_proxies")
+            ),
+            reverse=True,
+        )
+        return cold_start + base
+
     def public_metadata(self) -> dict[str, Any]:
         return {
             "pack_id": self.manifest.get("pack_id"),

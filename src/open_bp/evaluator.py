@@ -22,6 +22,30 @@ TIER_PICK_DELTA: dict[str, float] = {
 
 MUST_BAN_THREAT_BOOST = 1.2
 
+# Validated meta co-pick pairs whose small-sample negative historical covariance is noise.
+SYNERGISTIC_COPICK_FLOOR_PAIRS: frozenset[tuple[int, int]] = frozenset(
+    {
+        (37, 99261),
+        (37, 99291),
+        (99229, 99237),
+    }
+)
+
+
+def _role_bits_from_tags(tags: set[str]) -> int:
+    bits = 0
+    if "tank" in tags:
+        bits |= 1
+    if "healer" in tags:
+        bits |= 2
+    if tags & {"entry_enabler", "wind_carrier", "wind_enabler"}:
+        bits |= 4
+    if tags & {"long_range", "aoe", "control"}:
+        bits |= 8
+    if tags & {"burst", "single_target", "anti_guard"}:
+        bits |= 16
+    return bits
+
 
 def slots(mask: int, side: int):
     while mask:
@@ -79,6 +103,24 @@ class PersonalizedEvaluator:
         self.roles: dict[int, int] = {}
         self.ally: dict[tuple[int, int], float] = {}
         self.counter: dict[tuple[int, int], float] = {}
+        self.proxies: dict[int, tuple[tuple[int, ...], float]] = {}
+
+        for a, h in self.ids.items():
+            if h >= 900000:
+                continue
+            j = self.index[a]
+            seen = j is not None and data["tier_rank"][j] > 0
+            if not seen:
+                prof_spec = pack.hero_profiles.get(h) or {}
+                raw_proxies = prof_spec.get("cold_start_proxies") or []
+                p_idxs = tuple(
+                    data["index"][int(ph)]
+                    for ph in raw_proxies
+                    if int(ph) in data["index"] and data["tier_rank"][data["index"][int(ph)]] > 0
+                )
+                if p_idxs:
+                    p_scale = max(0.30, min(1.00, float(prof_spec.get("proxy_scale", 0.80))))
+                    self.proxies[a] = (p_idxs, p_scale)
 
         for a, h in self.ids.items():
             j = self.index[a]
@@ -92,14 +134,84 @@ class PersonalizedEvaluator:
                         self.counter[a, b] = 0.0
                 continue
             seen = j is not None and data["tier_rank"][j] > 0
-            self.single[a] = singles[j] if seen else -0.08
-            self.roles[a] = int(data["role_bits"][j]) if j is not None else 0
+            if seen:
+                self.single[a] = singles[j]
+            elif a in self.proxies:
+                p_idxs, p_scale = self.proxies[a]
+                self.single[a] = p_scale * (sum(singles[p] for p in p_idxs) / len(p_idxs))
+            else:
+                self.single[a] = -0.08
+
+            if j is not None:
+                self.roles[a] = int(data["role_bits"][j])
+            else:
+                base_t = set((pack.hero_profiles.get(h) or {}).get("tags") or [])
+                rb = _role_bits_from_tags(base_t)
+                if rb == 0 and a in self.proxies:
+                    rb = 31
+                    for p in self.proxies[a][0]:
+                        rb &= int(data["role_bits"][p])
+                self.roles[a] = rb
+
+            ally_rep_a = ((j,), 1.0) if seen else self.proxies.get(a)
+            cnt_rep_a = ((j,), 1.0) if j is not None else self.proxies.get(a)
+
             for b, hb in self.ids.items():
+                if hb >= 900000:
+                    if a // SLOT_STRIDE == b // SLOT_STRIDE:
+                        self.ally[a, b] = 0.0
+                    else:
+                        self.counter[a, b] = 0.0
+                    continue
                 l = self.index[b]
+                seen_b = l is not None and data["tier_rank"][l] > 0
                 if a // SLOT_STRIDE == b // SLOT_STRIDE:
-                    self.ally[a, b] = pair_mat[j][l] if (seen and l is not None and data["tier_rank"][l] > 0) else 0.0
+                    ally_rep_b = ((l,), 1.0) if seen_b else self.proxies.get(b)
+                    if ally_rep_a is not None and ally_rep_b is not None and h != hb:
+                        ia_list, sa = ally_rep_a
+                        ib_list, sb = ally_rep_b
+                        val = (
+                            (sa * sb)
+                            * sum(pair_mat[ia][ib] for ia in ia_list for ib in ib_list)
+                            / (len(ia_list) * len(ib_list))
+                        )
+                        pair_key = (h, hb) if h < hb else (hb, h)
+                        if pair_key in SYNERGISTIC_COPICK_FLOOR_PAIRS and val < 0.0:
+                            val = 0.0
+                        self.ally[a, b] = val
+                    else:
+                        self.ally[a, b] = 0.0
                 else:
-                    self.counter[a, b] = counter_mat[j][l] if (j is not None and l is not None and h != hb) else 0.0
+                    cnt_rep_b = ((l,), 1.0) if l is not None else self.proxies.get(b)
+                    if cnt_rep_a is not None and cnt_rep_b is not None and h != hb:
+                        ia_list, sa = cnt_rep_a
+                        ib_list, sb = cnt_rep_b
+                        self.counter[a, b] = (
+                            (sa * sb)
+                            * sum(counter_mat[ia][ib] for ia in ia_list for ib in ib_list)
+                            / (len(ia_list) * len(ib_list))
+                        )
+                    else:
+                        self.counter[a, b] = 0.0
+
+        max_slot = max(self.ids, default=31) + 1
+        self._wp_builder = [0] * max_slot
+        self._wp_finisher = [0] * max_slot
+        self._wp_healer = [0] * max_slot
+        self._wp_sustain = [0] * max_slot
+        self._wp_tank = [0] * max_slot
+        self._wp_rush = [0] * max_slot
+        for a, h in self.ids.items():
+            if h >= 900000:
+                continue
+            b_tags = set((pack.hero_profiles.get(h) or {}).get("tags") or [])
+            r_bits = self.roles.get(a, 0)
+            self._wp_builder[a] = 1 if (b_tags & {"entry_enabler", "wind_enabler", "wind_carrier"} or (r_bits & 4)) else 0
+            self._wp_finisher[a] = 1 if (b_tags & {"burst", "single_target"} or (r_bits & 16)) else 0
+            self._wp_healer[a] = 1 if ("healer" in b_tags or (r_bits & 2)) else 0
+            self._wp_sustain[a] = 1 if (b_tags & {"healer", "dispel"} or (r_bits & 2)) else 0
+            self._wp_tank[a] = 1 if ("tank" in b_tags or (r_bits & 1)) else 0
+            self._wp_rush[a] = 1 if ("rush" in b_tags) else 0
 
         self.cover = [
             sum(v for i, v in enumerate(data["risk"]) if bits & (1 << i))
@@ -156,6 +268,12 @@ class PersonalizedEvaluator:
             self.variant_synergy[a] = syn
             self.variant_counter[a] = cnt
 
+    def has_policy_support(self, slot: int) -> bool:
+        idx = self.index.get(slot)
+        if idx is not None and self.data["tier_rank"][idx] > 0:
+            return True
+        return slot in self.proxies
+
     def _latent_step_scores(
         self,
         step_i: int,
@@ -166,12 +284,19 @@ class PersonalizedEvaluator:
         b_emb_k = self.board_emb[k]
         vecs = [self.step_latents[step_i]]
         idx_map = self.index
+        proxies_map = self.proxies
         for g_idx, grp in enumerate(groups):
             emb_g = b_emb_k[g_idx]
             for slot in grp:
-                h_idx = idx_map[slot]
-                if h_idx is not None:
-                    vecs.append(emb_g[h_idx])
+                if slot in proxies_map:
+                    p_idxs, p_scale = proxies_map[slot]
+                    w_p = p_scale / len(p_idxs)
+                    for p in p_idxs:
+                        vecs.append(tuple(v * w_p for v in emb_g[p]))
+                else:
+                    h_idx = idx_map[slot]
+                    if h_idx is not None:
+                        vecs.append(emb_g[h_idx])
         hidden = tuple(map(math.tanh, map(sum, zip(*vecs))))
         wo_k = self.w_out[k]
         bo_k = self.b_out[k]
@@ -186,11 +311,17 @@ class PersonalizedEvaluator:
             if hid >= 900000:
                 scores[a] = -10.0
                 continue
-            idx = idx_map[a]
-            if idx is not None:
-                sc = bo_k[idx] + sum(map(mul, wo_k[idx], hidden))
+            if a in proxies_map:
+                p_idxs, p_scale = proxies_map[a]
+                sc = (
+                    sum(bo_k[p] + sum(map(mul, wo_k[p], hidden)) for p in p_idxs) / len(p_idxs)
+                ) + math.log(p_scale)
             else:
-                sc = -0.65
+                idx = idx_map[a]
+                if idx is not None:
+                    sc = bo_k[idx] + sum(map(mul, wo_k[idx], hidden))
+                else:
+                    sc = -0.65
             if hid in opp_rem_ids:
                 sc += cw0
             if hid in opp_pick_ids:
@@ -235,9 +366,24 @@ class PersonalizedEvaluator:
         enemies = tuple(slots(mask_of(node, 1 - target), 1 - target))
         is_own_turn = rule.active_side == self.own_side
 
+        pair_cuts: set[tuple[int, int]] = set()
+        single_cuts: dict[int, float] = {}
+        if rule.action_type == "Ban":
+            avail_slots = tuple(sorted(base_logits))
+            for flag_arr in (self._wp_tank, self._wp_healer, self._wp_builder):
+                if any(flag_arr[m] for m in mates):
+                    continue
+                rem_p = tuple(a for a in avail_slots if flag_arr[a])
+                if len(rem_p) == 1:
+                    single_cuts[rem_p[0]] = single_cuts.get(rem_p[0], 0.0) + 0.10
+                elif len(rem_p) == 2 and rule.target_count == 2:
+                    pair_cuts.add(rem_p)
+
         scores: dict[int, float] = {}
         for a, p in base_logits.items():
             s = p + self.single[a] + sum(self.ally[a, b] for b in mates) + sum(self.counter[a, b] for b in enemies)
+            if a in single_cuts:
+                s += single_cuts[a]
             if is_own_turn and rule.action_type == "Pick":
                 tier = self.hero_tier[a]
                 s += TIER_PICK_DELTA[tier]
@@ -255,9 +401,43 @@ class PersonalizedEvaluator:
             strength = sum(scores[a] for a in ids)
             if len(ids) == 2:
                 strength += self.ally[ids]
+                if ids in pair_cuts:
+                    strength += 0.12
             return -strength, ids
 
         return sorted(actions, key=key)
+
+    def _structural_winplan_bonus(self, members: tuple[int, ...]) -> float:
+        n = len(members)
+        if n < 2:
+            return 0.0
+        wp_b = self._wp_builder
+        wp_f = self._wp_finisher
+        b_cnt = 0
+        f_cnt = 0
+        bf_both = 0
+        for a in members:
+            ib = wp_b[a]
+            ifn = wp_f[a]
+            b_cnt += ib
+            f_cnt += ifn
+            if ib and ifn:
+                bf_both += 1
+        bonus = 0.0
+        if b_cnt >= 1 and f_cnt >= 1 and (b_cnt + f_cnt > 2 or bf_both == 0):
+            bonus += 0.05
+            if b_cnt >= 2 and f_cnt >= 2 and (b_cnt + f_cnt - bf_both) >= 3:
+                bonus += 0.025
+        if n == 5:
+            wp_s = self._wp_sustain
+            if not any(wp_s[a] for a in members):
+                bonus -= 0.06
+            wp_t = self._wp_tank
+            if not any(wp_t[a] for a in members):
+                wp_r = self._wp_rush
+                if sum(wp_r[a] for a in members) < 2:
+                    bonus -= 0.04
+        return bonus
 
     def base_team(self, members: tuple[int, ...]) -> float:
         roles = 0
@@ -267,6 +447,7 @@ class PersonalizedEvaluator:
             sum(self.single[a] for a in members)
             + self.cover[roles]
             + sum(self.ally[p] for p in combinations(members, 2))
+            + self._structural_winplan_bonus(members)
         )
 
     def _own_personal_delta(self, members: tuple[int, ...]) -> float:

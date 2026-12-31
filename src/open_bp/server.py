@@ -188,8 +188,8 @@ def make_handler(ctx: AppContext):
                         profile = ctx.store.load()
                         layout = RoiLayout.load(ctx.layout_path)
                         snaps = ctx.store.list_snapshots()
-                        w_heroes = list(ctx.pack.weights["heroes"])
-                        ladder_heroes = list(ctx.pack.weights.get("ladder") or w_heroes)
+                        w_heroes = ctx.pack.active_weight_heroes()
+                        ladder_heroes = ctx.pack.active_ladder_heroes()
                         self._send_json(
                             HTTPStatus.OK,
                             {
@@ -484,7 +484,7 @@ def make_handler(ctx: AppContext):
                         layout,
                         ctx.templates,
                         threshold=threshold,
-                        preferred_hero_ids=ctx.pack.weights["heroes"],
+                        preferred_hero_ids=ctx.pack.active_weight_heroes(),
                         map_signatures=ctx.pack.catalog.get("map_signatures"),
                         map_names=ctx.pack.catalog.get("maps"),
                     )

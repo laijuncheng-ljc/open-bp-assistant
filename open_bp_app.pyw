@@ -55,10 +55,15 @@ def _run_self_test(report_path: str) -> int:
                     health = json.loads(r.read().decode("utf-8"))
                 report["template_count"] = int(health.get("template_count") or 0)
                 report["vision_available"] = bool(health.get("vision_available"))
+                expected_heroes = len(ctx.pack.catalog.get("heroes") or {})
+                report["expected_heroes"] = expected_heroes
 
-                with opener.open(f"{base}/api/vision/template/37.png", timeout=10) as r:
-                    png_bytes = r.read()
-                report["portrait_ok"] = r.status == 200 and png_bytes.startswith(b"\x89PNG\r\n\x1a\n")
+                portrait_checks = []
+                for check_hid in (37, 99296, 99297):
+                    with opener.open(f"{base}/api/vision/template/{check_hid}.png", timeout=10) as r:
+                        png_bytes = r.read()
+                    portrait_checks.append(r.status == 200 and png_bytes.startswith(b"\x89PNG\r\n\x1a\n"))
+                report["portrait_ok"] = all(portrait_checks)
 
                 sample = ctx.pack.sample_draft(0)
                 payload = json.dumps(
@@ -91,7 +96,7 @@ def _run_self_test(report_path: str) -> int:
                 server.server_close()
 
         report["ok"] = bool(
-            report["template_count"] == 275
+            int(report["template_count"]) >= int(report.get("expected_heroes") or 277)
             and report.get("vision_available")
             and report["portrait_ok"]
             and report["solve_ok"]

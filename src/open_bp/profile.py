@@ -495,6 +495,8 @@ def suggest_default_variants_for_hero(hero_id: int, pack: KnowledgePack) -> list
             candidates = ["enchant_thorns", "acc_survival_guard"]
         elif "healer" in tags:
             candidates = ["enchant_crystal", "anti_silence_accessory"]
+        elif ("rush" in tags or "anti_guard" in tags) and ("single_target" in tags or "burst" in tags):
+            candidates = ["enchant_breeze", "acc_burst_emblem"]
         elif "control" in tags or "aoe" in tags:
             candidates = ["enchant_clock"]
         elif "rush" in tags or "burst" in tags:
