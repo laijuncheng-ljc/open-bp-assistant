@@ -99,7 +99,7 @@ class TestNewHeroesAndMainlineBpUpgrades(unittest.TestCase):
                     break
             return out
 
-        box0 = _ensure_15([37, 99261, 99229, 99237, 99295, 99296, 99297], list(sample["boxes"][0]) + [100, 99290, 99287])
+        box0 = _ensure_15([37, 99261, 99291, 99229, 99237, 99295, 99296, 99297], list(sample["boxes"][0]) + [100, 99290, 99287])
         box1 = _ensure_15([99296, 99297, 99293, 99294, 99285], list(sample["boxes"][1]) + [29, 122, 99272])
 
         profile = make_default_profile(self.pack)
@@ -136,11 +136,11 @@ class TestNewHeroesAndMainlineBpUpgrades(unittest.TestCase):
             self.assertEqual(ev.roles[s0] & 0b11, 0, f"{hid} must not inherit false tank/healer role bits")
             self.assertNotEqual(ev.roles[s0] & 16, 0, f"{hid} must carry single-target/burst/anti-guard bit")
 
-        # 2. Butterfly + Dog (37, 99261) and Celica + Enya (99229, 99237) negative co-pick noise clamped >= 0
-        s_dog, s_bfly = slot_of_0[37], slot_of_0[99261]
+        # 2. Dog + Sandra (37, 99291) and Celica + Enya (99229, 99237) negative co-pick noise clamped >= 0
+        s_dog, s_sandra = slot_of_0[37], slot_of_0[99291]
         s_cel, s_enya = slot_of_0[99229], slot_of_0[99237]
-        self.assertGreaterEqual(ev.ally[s_dog, s_bfly], 0.0)
-        self.assertEqual(ev.ally[s_dog, s_bfly], ev.ally[s_bfly, s_dog])
+        self.assertGreaterEqual(ev.ally[s_dog, s_sandra], 0.0)
+        self.assertEqual(ev.ally[s_dog, s_sandra], ev.ally[s_sandra, s_dog])
         self.assertGreaterEqual(ev.ally[s_cel, s_enya], 0.0)
         self.assertEqual(ev.ally[s_cel, s_enya], ev.ally[s_enya, s_cel])
 

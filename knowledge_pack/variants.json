@@ -475,9 +475,9 @@
     "99292": { "tags": ["utility", "control", "healer"], "complexity": 0.65 },
     "99293": { "tags": ["long_range", "healer", "dispel", "utility"], "complexity": 0.45 },
     "99294": { "tags": ["tank", "anti_control", "rush"], "complexity": 0.40 },
-    "99295": { "tags": ["anti_guard", "burst", "rush"], "complexity": 0.55, "cold_start_proxies": [99273, 99216], "proxy_scale": 0.85 },
-    "99296": { "tags": ["rush", "anti_guard", "single_target", "burst", "dispel", "control"], "complexity": 0.62, "cold_start_proxies": [99281, 99273, 99291], "proxy_scale": 0.82 },
-    "99297": { "tags": ["burst", "single_target", "anti_guard", "rush", "dispel", "high_skill_floor"], "complexity": 0.72, "cold_start_proxies": [99272, 99291, 99273], "proxy_scale": 0.84 }
+    "99295": { "tags": ["anti_guard", "burst", "rush"], "complexity": 0.55, "cold_start_proxies": [99273, 99216], "proxy_scale": 0.80 },
+    "99296": { "tags": ["rush", "anti_guard", "single_target", "burst", "dispel", "control"], "complexity": 0.62, "cold_start_proxies": [99281, 99273, 99291], "proxy_scale": 0.68 },
+    "99297": { "tags": ["burst", "single_target", "anti_guard", "rush", "dispel", "high_skill_floor"], "complexity": 0.72, "cold_start_proxies": [99272, 99291, 99273], "proxy_scale": 0.70 }
   },
   "graybox_risks": [
     {

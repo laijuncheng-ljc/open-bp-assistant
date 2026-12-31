@@ -159,6 +159,8 @@ class KnowledgePack:
     presets: list[dict[str, Any]]
     presets_by_id: dict[str, dict[str, Any]]
     skeletons: list[dict[str, Any]]
+    synergy_pairs: list[dict[str, Any]]
+    anti_synergy_pairs: list[dict[str, Any]]
 
     def hero_name(self, hero_id: int) -> str:
         hid = int(hero_id)
@@ -274,6 +276,8 @@ def load_knowledge_pack(pack_dir: str | Path | None = None, *, verify_hashes: bo
     variants_doc = json.loads((root / "variants.json").read_text(encoding="utf-8"))
     presets_doc = json.loads((root / "presets.json").read_text(encoding="utf-8"))
     skeletons_doc = json.loads((root / "skeletons.json").read_text(encoding="utf-8"))
+    combos_path = root / "combos.json"
+    combos_doc = json.loads(combos_path.read_text(encoding="utf-8")) if combos_path.is_file() else {}
     weights = _unpack_model_blob((root / "model.dat").read_bytes())
 
     variants = list(variants_doc.get("variants") or [])
@@ -301,4 +305,6 @@ def load_knowledge_pack(pack_dir: str | Path | None = None, *, verify_hashes: bo
         presets=presets,
         presets_by_id=presets_by_id,
         skeletons=skeletons,
+        synergy_pairs=list(combos_doc.get("synergy_pairs") or []),
+        anti_synergy_pairs=list(combos_doc.get("anti_synergy_pairs") or []),
     )

@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 import mimetypes
+import os
+import shutil
+import sys
 import threading
 import time
 import urllib.parse
@@ -79,6 +82,103 @@ def default_portraits_dir(pack_dir: Path | None = None) -> Path:
     return here.parents[2] / "assets" / "portraits"
 
 
+def _persistent_user_data_dir() -> Path:
+    if sys.platform == "win32":
+        local_app = os.environ.get("LOCALAPPDATA")
+        if local_app:
+            return (Path(local_app) / "OpenBPAssistant" / "user_data").resolve()
+        return (Path.home() / "AppData" / "Local" / "OpenBPAssistant" / "user_data").resolve()
+    xdg = os.environ.get("XDG_DATA_HOME")
+    if xdg:
+        return (Path(xdg) / "OpenBPAssistant" / "user_data").resolve()
+    return (Path.home() / ".local" / "share" / "OpenBPAssistant" / "user_data").resolve()
+
+
+def _copy_if_missing(src: Path, dst: Path) -> bool:
+    if not src.is_file() or dst.exists():
+        return False
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, dst)
+    return True
+
+
+def _merge_dir_if_missing(src_dir: Path, dst_dir: Path) -> int:
+    if not src_dir.is_dir():
+        return 0
+    copied = 0
+    for item in sorted(src_dir.iterdir()):
+        if item.is_file():
+            if _copy_if_missing(item, dst_dir / item.name):
+                copied += 1
+    return copied
+
+
+def _migrate_legacy_user_data(target_dir: Path, legacy_dirs: list[Path]) -> list[str]:
+    """Non-destructively migrate profile, calibration, snapshots, and custom skin templates.
+
+    Guarantees existing v1.1.x users keep all box/gear/skin settings when upgrading to a new
+    one-click release ZIP, and never overwrites newer files already present in `target_dir`.
+    """
+    target_dir.mkdir(parents=True, exist_ok=True)
+    migrated_sources: list[str] = []
+    seen: set[Path] = set()
+    for raw_legacy in legacy_dirs:
+        legacy = raw_legacy.resolve()
+        if legacy == target_dir or legacy in seen or not legacy.is_dir():
+            continue
+        seen.add(legacy)
+        changed = False
+        for fname in ("user_profile.json", "cv_layout.json", "llm_credentials.json"):
+            if _copy_if_missing(legacy / fname, target_dir / fname):
+                changed = True
+        if _merge_dir_if_missing(legacy / "cv_templates", target_dir / "cv_templates") > 0:
+            changed = True
+        if _merge_dir_if_missing(legacy / "snapshots", target_dir / "snapshots") > 0:
+            changed = True
+        if changed:
+            migrated_sources.append(str(legacy))
+    if migrated_sources:
+        marker = target_dir / "migrated_from.json"
+        if not marker.exists():
+            try:
+                marker.write_text(
+                    json.dumps({"migrated_from": migrated_sources, "ts": time.time()}, ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8",
+                )
+            except OSError:
+                pass
+    return migrated_sources
+
+
+def resolve_default_data_dir(
+    pack_dir: Path,
+    *,
+    explicit_data_dir: str | Path | None = None,
+    frozen: bool | None = None,
+    executable_path: str | Path | None = None,
+) -> Path:
+    """Resolve user config directory so future portable releases preserve all user settings."""
+    if explicit_data_dir:
+        return Path(explicit_data_dir).resolve()
+    env_dir = (os.environ.get("OPEN_BP_USER_DATA_DIR") or "").strip()
+    if env_dir:
+        return Path(env_dir).expanduser().resolve()
+
+    is_frozen = bool(getattr(sys, "frozen", False)) if frozen is None else bool(frozen)
+    if is_frozen:
+        exe_dir = Path(executable_path or sys.executable).resolve().parent
+        # Optional USB/portable opt-in: place a `portable.flag` file beside OpenBPAssistant.exe.
+        if (exe_dir / "portable.flag").is_file():
+            return (exe_dir / "user_data").resolve()
+        target = _persistent_user_data_dir()
+        legacy_dirs = [exe_dir / "user_data"]
+        if exe_dir.name != "OpenBPAssistant":
+            legacy_dirs.append(exe_dir.parent / "OpenBPAssistant" / "user_data")
+        _migrate_legacy_user_data(target, legacy_dirs)
+        return target
+    return (pack_dir.parent / "user_data").resolve()
+
+
 class AppContext:
     def __init__(
         self,
@@ -88,15 +188,8 @@ class AppContext:
         web_dir: str | Path | None = None,
         verify_pack: bool = True,
     ):
-        import sys
-
         self.pack: KnowledgePack = load_knowledge_pack(pack_dir, verify_hashes=verify_pack)
-        if data_dir:
-            self.data_dir = Path(data_dir).resolve()
-        elif getattr(sys, "frozen", False):
-            self.data_dir = (Path(sys.executable).resolve().parent / "user_data").resolve()
-        else:
-            self.data_dir = (self.pack.pack_dir.parent / "user_data").resolve()
+        self.data_dir = resolve_default_data_dir(self.pack.pack_dir, explicit_data_dir=data_dir)
         self.web_dir = Path(web_dir).resolve() if web_dir else default_web_dir().resolve()
         self.store = ProfileStore(self.data_dir, self.pack)
         self.layout_path = self.data_dir / "cv_layout.json"
@@ -177,6 +270,7 @@ def make_handler(ctx: AppContext):
                             "ok": True,
                             "service": "open-bp-assistant",
                             "pack": ctx.pack.public_metadata(),
+                            "data_dir": str(ctx.data_dir),
                             "vision_available": VISION_AVAILABLE,
                             "template_count": len(ctx.templates.list_hero_ids()),
                             "skin_template_count": ctx.templates.skin_template_count,
@@ -217,6 +311,7 @@ def make_handler(ctx: AppContext):
                                 "desktop": {
                                     "enabled": ctx.desktop_mode,
                                     "on_top": ctx.window_controller.get_on_top() if ctx.window_controller else False,
+                                    "data_dir": str(ctx.data_dir),
                                 },
                             },
                         )

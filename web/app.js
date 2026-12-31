@@ -1206,6 +1206,9 @@
       const p = boot.pack;
       $('pack-info').innerHTML = `<div><strong>${esc(p.pack_id)}</strong> <span class="chip accent">${esc(p.version)}</span></div>`;
     }
+    if ($('user-data-path-hint') && boot.desktop && boot.desktop.data_dir) {
+      $('user-data-path-hint').textContent = `配置自动保留目录（更新新版不丢失）：${boot.desktop.data_dir}`;
+    }
   }
 
   function renderPatchPreview(targetEl, res) {

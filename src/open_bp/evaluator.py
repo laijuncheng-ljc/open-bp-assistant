@@ -14,7 +14,7 @@ from .state import BPState, SLOT_STRIDE
 
 
 TIER_PICK_DELTA: dict[str, float] = {
-    "core": 0.45,
+    "core": 0.30,
     "playable": 0.0,
     "fallback": -0.55,
     "pure_bait": -12.0,
@@ -25,7 +25,6 @@ MUST_BAN_THREAT_BOOST = 1.2
 # Validated meta co-pick pairs whose small-sample negative historical covariance is noise.
 SYNERGISTIC_COPICK_FLOOR_PAIRS: frozenset[tuple[int, int]] = frozenset(
     {
-        (37, 99261),
         (37, 99291),
         (99229, 99237),
     }
@@ -204,14 +203,54 @@ class PersonalizedEvaluator:
         for a, h in self.ids.items():
             if h >= 900000:
                 continue
-            b_tags = set((pack.hero_profiles.get(h) or {}).get("tags") or [])
+            prof_h = pack.hero_profiles.get(h)
+            has_prof = prof_h is not None
+            b_tags = set((prof_h or {}).get("tags") or [])
             r_bits = self.roles.get(a, 0)
-            self._wp_builder[a] = 1 if (b_tags & {"entry_enabler", "wind_enabler", "wind_carrier"} or (r_bits & 4)) else 0
-            self._wp_finisher[a] = 1 if (b_tags & {"burst", "single_target"} or (r_bits & 16)) else 0
-            self._wp_healer[a] = 1 if ("healer" in b_tags or (r_bits & 2)) else 0
-            self._wp_sustain[a] = 1 if (b_tags & {"healer", "dispel"} or (r_bits & 2)) else 0
-            self._wp_tank[a] = 1 if ("tank" in b_tags or (r_bits & 1)) else 0
+            self._wp_builder[a] = 1 if (b_tags & {"entry_enabler", "wind_enabler", "wind_carrier"} or (not has_prof and (r_bits & 4))) else 0
+            self._wp_finisher[a] = 1 if (b_tags & {"burst", "single_target"} or (not has_prof and (r_bits & 16))) else 0
+            self._wp_healer[a] = 1 if ("healer" in b_tags or (not has_prof and (r_bits & 2))) else 0
+            self._wp_sustain[a] = 1 if (b_tags & {"healer", "dispel"} or (not has_prof and (r_bits & 2))) else 0
+            self._wp_tank[a] = 1 if ("tank" in b_tags or (not has_prof and (r_bits & 1))) else 0
             self._wp_rush[a] = 1 if ("rush" in b_tags) else 0
+
+        # Precompute verified meta synergy & anti-synergy tables per side for fast O(1) inner-loop scoring.
+        self._synergy_weight: dict[tuple[int, int], float] = {}
+        for item in pack.synergy_pairs:
+            pair = item.get("pair") or []
+            if len(pair) == 2:
+                ha, hb = int(pair[0]), int(pair[1])
+                key = (ha, hb) if ha < hb else (hb, ha)
+                self._synergy_weight[key] = max(self._synergy_weight.get(key, 0.0), float(item.get("weight", 0.0)))
+
+        self._side_synergies: list[tuple[tuple[int, int, float], ...]] = []
+        self._side_anti_synergies: list[tuple[tuple[int, int, float, float, frozenset[int]], ...]] = []
+        for s in (0, 1):
+            h_to_slot = {self.ids[sl]: sl for sl in self.box[s] if self.ids[sl] < 900000}
+            s_syns: list[tuple[int, int, float]] = []
+            for (ha, hb), w_syn in self._synergy_weight.items():
+                if ha in h_to_slot and hb in h_to_slot and w_syn > 0.0:
+                    s_syns.append((h_to_slot[ha], h_to_slot[hb], w_syn))
+            self._side_synergies.append(tuple(s_syns))
+
+            s_antis: list[tuple[int, int, float, float, frozenset[int]]] = []
+            for item in pack.anti_synergy_pairs:
+                pair = item.get("pair") or []
+                if len(pair) != 2:
+                    continue
+                ha, hb = int(pair[0]), int(pair[1])
+                if ha in h_to_slot and hb in h_to_slot:
+                    r_slots = frozenset(h_to_slot[int(rh)] for rh in (item.get("rescue_heroes") or []) if int(rh) in h_to_slot)
+                    s_antis.append(
+                        (
+                            h_to_slot[ha],
+                            h_to_slot[hb],
+                            float(item.get("penalty", -0.10)),
+                            float(item.get("rescued_penalty", 0.0)),
+                            r_slots,
+                        )
+                    )
+            self._side_anti_synergies.append(tuple(s_antis))
 
         self.cover = [
             sum(v for i, v in enumerate(data["risk"]) if bits & (1 << i))
@@ -375,24 +414,39 @@ class PersonalizedEvaluator:
                     continue
                 rem_p = tuple(a for a in avail_slots if flag_arr[a])
                 if len(rem_p) == 1:
-                    single_cuts[rem_p[0]] = single_cuts.get(rem_p[0], 0.0) + 0.10
+                    single_cuts[rem_p[0]] = single_cuts.get(rem_p[0], 0.0) + 0.22
                 elif len(rem_p) == 2 and rule.target_count == 2:
                     pair_cuts.add(rem_p)
 
+        mate_hids = tuple(self.ids[m] for m in mates)
+        syn_w_map = self._synergy_weight
         scores: dict[int, float] = {}
         for a, p in base_logits.items():
             s = p + self.single[a] + sum(self.ally[a, b] for b in mates) + sum(self.counter[a, b] for b in enemies)
-            if a in single_cuts:
-                s += single_cuts[a]
+            ha = self.ids[a]
+            if rule.action_type == "Ban":
+                if a in single_cuts:
+                    s += single_cuts[a]
+                # Boost disrupting verified S+/S combos with the opponent's already-locked heroes.
+                for hm in mate_hids:
+                    ckey = (ha, hm) if ha < hm else (hm, ha)
+                    cw = syn_w_map.get(ckey, 0.0)
+                    if cw:
+                        s += cw * 3.0
             if is_own_turn and rule.action_type == "Pick":
                 tier = self.hero_tier[a]
                 s += TIER_PICK_DELTA[tier]
-                s += self.variant_single_delta[a]
-                # Reward preset alignment lightly during move ordering.
+                if self.variant_single_delta[a]:
+                    s += 0.08 * math.tanh(self.variant_single_delta[a] / 0.25)
+                for hm in mate_hids:
+                    ckey = (ha, hm) if ha < hm else (hm, ha)
+                    cw = syn_w_map.get(ckey, 0.0)
+                    if cw:
+                        s += cw * 2.0
                 for tag in self.effective_tags[a]:
-                    s += self.preset_tag_weights.get(tag, 0.0) * 0.5
+                    s += self.preset_tag_weights.get(tag, 0.0) * 0.22
             elif is_own_turn and rule.action_type == "Ban":
-                if self.ids[a] in self.must_ban_set:
+                if ha in self.must_ban_set:
                     s += MUST_BAN_THREAT_BOOST
             scores[a] = s
 
@@ -402,7 +456,13 @@ class PersonalizedEvaluator:
             if len(ids) == 2:
                 strength += self.ally[ids]
                 if ids in pair_cuts:
-                    strength += 0.12
+                    strength += 0.26
+                if rule.action_type == "Ban":
+                    h0, h1 = self.ids[ids[0]], self.ids[ids[1]]
+                    ckey = (h0, h1) if h0 < h1 else (h1, h0)
+                    cw = syn_w_map.get(ckey, 0.0)
+                    if cw:
+                        strength += cw * 1.5
             return -strength, ids
 
         return sorted(actions, key=key)
@@ -429,15 +489,38 @@ class PersonalizedEvaluator:
             if b_cnt >= 2 and f_cnt >= 2 and (b_cnt + f_cnt - bf_both) >= 3:
                 bonus += 0.025
         if n == 5:
-            wp_s = self._wp_sustain
-            if not any(wp_s[a] for a in members):
-                bonus -= 0.06
-            wp_t = self._wp_tank
-            if not any(wp_t[a] for a in members):
-                wp_r = self._wp_rush
-                if sum(wp_r[a] for a in members) < 2:
-                    bonus -= 0.04
+            h_cnt = sum(self._wp_healer[a] for a in members)
+            t_cnt = sum(self._wp_tank[a] for a in members)
+            r_cnt = sum(self._wp_rush[a] for a in members)
+            if h_cnt == 0:
+                bonus -= 0.06 if r_cnt >= 3 else 0.14
+            if t_cnt == 0 and r_cnt < 2:
+                bonus -= 0.05
+            elif t_cnt >= 2:
+                bonus -= 0.12
+            if f_cnt == 0:
+                bonus -= 0.10
         return bonus
+
+    def _combo_matrix_bonus(self, members: tuple[int, ...]) -> float:
+        if len(members) < 2:
+            return 0.0
+        side = members[0] // SLOT_STRIDE
+        mset = set(members)
+        syn_sum = 0.0
+        for sa, sb, w_syn in self._side_synergies[side]:
+            if sa in mset and sb in mset:
+                syn_sum += w_syn
+        if syn_sum > 0.32:
+            syn_sum = 0.32
+
+        anti_sum = 0.0
+        for sa, sb, pen, r_pen, r_slots in self._side_anti_synergies[side]:
+            if sa in mset and sb in mset:
+                anti_sum += r_pen if (r_slots and not mset.isdisjoint(r_slots)) else pen
+        if anti_sum < -0.45:
+            anti_sum = -0.45
+        return syn_sum + anti_sum
 
     def base_team(self, members: tuple[int, ...]) -> float:
         roles = 0
@@ -448,6 +531,7 @@ class PersonalizedEvaluator:
             + self.cover[roles]
             + sum(self.ally[p] for p in combinations(members, 2))
             + self._structural_winplan_bonus(members)
+            + self._combo_matrix_bonus(members)
         )
 
     def _own_personal_delta(self, members: tuple[int, ...]) -> float:
@@ -457,32 +541,38 @@ class PersonalizedEvaluator:
         tag_counts: dict[str, int] = {}
         for a in members:
             delta += TIER_PICK_DELTA[self.hero_tier[a]]
-            delta += self.variant_single_delta[a]
             for tag in self.effective_tags[a]:
                 tag_counts[tag] = tag_counts.get(tag, 0) + 1
 
-        # Preset tag weighting (capped softly at 2 providers to avoid mono-tag distortion).
+        # Preset tag weighting (softly capped to avoid mono-tag distortion).
+        preset_delta = 0.0
         for tag, w in self.preset_tag_weights.items():
             cnt = tag_counts.get(tag, 0)
             if cnt:
-                delta += w * min(cnt, 2) * 0.5
+                preset_delta += w * min(cnt, 2) * 0.22
+        delta += max(-0.12, min(0.12, preset_delta))
 
-        # Variant synergy across teammates.
+        # Bounded gear & variant synergy: meaningful build tie-breaker without swamping core hero strength
+        # or overwhelming fallback/low-star tier penalties when only a subset of heroes have gear configured.
+        gear_delta = 0.0
         for a in members:
+            raw_v = self.variant_single_delta[a]
             syn = self.variant_synergy[a]
-            if not syn:
-                continue
-            other_tags: set[str] = set()
-            for b in members:
-                if b != a:
-                    other_tags.update(self.effective_tags[b])
-            for tk, tv in syn.items():
-                if tk in other_tags:
-                    delta += tv
-            # Special tactical check: reduced_burst variant without any burst/single_target teammate.
-            if "reduced_burst" in self.effective_tags[a]:
-                if "burst" not in other_tags and "single_target" not in other_tags:
-                    delta -= 0.25
+            if syn:
+                other_tags: set[str] = set()
+                for b in members:
+                    if b != a:
+                        other_tags.update(self.effective_tags[b])
+                for tk, tv in syn.items():
+                    if tk in other_tags:
+                        raw_v += tv
+                # Special tactical check: reduced_burst variant without any burst/single_target teammate.
+                if "reduced_burst" in self.effective_tags[a]:
+                    if "burst" not in other_tags and "single_target" not in other_tags:
+                        gear_delta -= 0.12
+            if raw_v:
+                gear_delta += 0.10 * math.tanh(raw_v / 0.35)
+        delta += max(-0.28, min(0.28, gear_delta))
 
         # Forgiveness / tolerance slider:
         # Low tolerance (steady) rewards tank+healer+dispel safety and penalizes high-complexity kits.
@@ -494,11 +584,11 @@ class PersonalizedEvaluator:
             + (1 if tag_counts.get("healer", 0) >= 1 else 0)
             + (1 if tag_counts.get("dispel", 0) >= 1 else 0)
         )
-        delta += steady_factor * (safety_bits * 0.12 - (avg_complexity - 0.5) * 0.65)
+        delta += steady_factor * (safety_bits * 0.08 - (avg_complexity - 0.5) * 0.30)
         if tag_counts.get("high_variance", 0):
-            delta -= steady_factor * 0.12 * min(tag_counts["high_variance"], 2)
+            delta -= steady_factor * 0.06 * min(tag_counts["high_variance"], 2)
         if tag_counts.get("stable_stat", 0):
-            delta += steady_factor * 0.08 * min(tag_counts["stable_stat"], 2)
+            delta += steady_factor * 0.04 * min(tag_counts["stable_stat"], 2)
 
         # Lightweight map-type synergy for own key gear & enchantments.
         rush_gear_ids = {"tiara_wind", "dog_boots", "acc_boots", "enchant_breeze", "enchant_rough_sea"}
@@ -506,11 +596,11 @@ class PersonalizedEvaluator:
         if self.map_id_int in {11, 15, 16, 18}:
             rush_gear_hits = sum(1 for a in members if any(v in rush_gear_ids for v in self.hero_variants[a]))
             if rush_gear_hits:
-                delta += 0.045 * min(rush_gear_hits, 2)
+                delta += 0.02 * min(rush_gear_hits, 2)
         elif self.map_id_int in {12, 13, 14, 17}:
             poke_gear_hits = sum(1 for a in members if any(v in poke_gear_ids for v in self.hero_variants[a]))
             if poke_gear_hits:
-                delta += 0.045 * min(poke_gear_hits, 2)
+                delta += 0.02 * min(poke_gear_hits, 2)
         return delta
 
     def _enemy_personal_delta(self, members: tuple[int, ...]) -> float:
@@ -531,11 +621,18 @@ class PersonalizedEvaluator:
         for b in enemy_team:
             enemy_tags.update(self.effective_tags[b])
 
+        gear_cross = 0.0
         for a in own_team:
             cnt = self.variant_counter[a]
+            if not cnt:
+                continue
+            raw_x = 0.0
             for tk, tv in cnt.items():
                 if tk in enemy_tags:
-                    delta += tv
+                    raw_x += tv
+            if raw_x:
+                gear_cross += 0.06 * math.tanh(raw_x / 0.25)
+        delta += max(-0.14, min(0.14, gear_cross))
 
         # Apply user overlay rules (each clamped to [-2, +2]).
         for rule in self.profile.rules_overlay:

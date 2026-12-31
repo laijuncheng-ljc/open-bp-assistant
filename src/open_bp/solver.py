@@ -83,7 +83,14 @@ def _widths(root: BPState) -> list[int]:
     budget = 11520
     if math.prod(sizes) <= budget:
         return sizes
-    widths = [sizes[0]] + [1] * (len(sizes) - 1)
+    root_rule = BP_RULES[root.sequence - 1]
+    root_w = sizes[0]
+    if root_rule.action_type == "Ban" and root.sequence < 11:
+        # Focus early/mid-game ban search on top threat/combo-disrupting bans so freed budget widens
+        # opponent replies and prevents low-threat garbage bans from gaming narrow 1-width subtrees.
+        root_cap = 15 if root_rule.target_count == 2 else 10
+        root_w = min(root_w, root_cap)
+    widths = [root_w] + [1] * (len(sizes) - 1)
     for i in (1, 2):
         if i < len(sizes):
             widths[i] = min(3, sizes[i])
@@ -240,17 +247,52 @@ def _opening(root: BPState, rosters, side: int, ev: PersonalizedEvaluator):
     menus.clear()
     rule = BP_RULES[root.sequence - 1]
     ranked = sorted(branches, key=lambda row: row[0], reverse=rule.active_side == side)
-    if rule.action_type == "Pick" and not mask_of(root, rule.active_side):
+    is_first_pick = rule.action_type == "Pick" and not mask_of(root, rule.active_side)
+    if is_first_pick:
         candidates = {row[2][0].slot_ids[0]: row for row in branches}
         first, audit = _opening_pick(root, side, ev, candidates, ranked[0])
         tested = {audit["policy"], audit["contender"]}
         ranked = [first] + [row for row in ranked if row[2][0].slot_ids[0] not in tested]
-    out = []
-    for projection in _three(ranked):
+        out = []
+        for projection in _three(ranked):
+            child = apply_action(root, projection[2][0])
+            branch, _audit = response(child, side, ev, projection)
+            out.append(branch)
+        return out
+
+    # For ban and non-opening pick steps, verify top candidates with symmetric exact best-response:
+    # 1) re-solve opponent picks against our projected 5;
+    # 2) re-solve opponent bans against OUR box so hallucinated own-5 lines cannot survive;
+    # 3) confirm enemy response against our verified surviving own-5, then re-sort strictly by exact score.
+    verify_k = 3 if root.sequence <= 2 else 5
+    top_candidates = []
+    seen_moves = set()
+    for row in ranked:
+        mk = row[2][0].slot_ids
+        if mk in seen_moves:
+            continue
+        seen_moves.add(mk)
+        top_candidates.append(row)
+        if len(top_candidates) >= verify_k:
+            break
+
+    verified = []
+    for projection in top_candidates:
         child = apply_action(root, projection[2][0])
-        branch, _audit = response(child, side, ev, projection)
-        out.append(branch)
-    return out
+        b1, _a1 = response(child, side, ev, projection)
+        ours1, theirs1 = b1[1]
+        def_proj = (ev.compare(theirs1, ours1), (theirs1, ours1), b1[2])
+        b_def, a_def = response(child, 1 - side, ev, def_proj)
+        if a_def.get("exact") and b_def[1][1] != ours1:
+            ours2 = b_def[1][1]
+            conf_proj = (-b_def[0], (ours2, theirs1), b_def[2])
+            b2, _a2 = response(child, side, ev, conf_proj)
+            verified.append(b2)
+        else:
+            verified.append(b1)
+
+    verified.sort(key=lambda row: row[0], reverse=rule.active_side == side)
+    return _three(verified)
 
 
 def _links(states, count: int, pick: int):
@@ -472,7 +514,7 @@ def solve_dual_modes(state: dict[str, Any], pack: KnowledgePack, profile: UserPr
         if b_key == a_key and set(basic_card["own"]) == set(adv_scenarios[0].get("own") or []):
             s0_val = float(adv_scenarios[0].get("score_personalized", 0.0))
             s1_val = float(adv_scenarios[1].get("score_personalized", 0.0))
-            if (s0_val - s1_val) <= 2.5:
+            if (s0_val - s1_val) <= 0.08:
                 adv_idx = 1
     adv_card = _pick_summary(adv_res, adv_idx)
 

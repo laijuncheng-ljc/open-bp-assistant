@@ -24,11 +24,13 @@
    - 首次打开若弹出 Windows SmartScreen 提示，点「**更多信息**」→「**仍要运行**」。
    - 若个别系统下桌面小窗异常，直接双击同目录的 **`网页模式启动(备用).cmd`**，会在浏览器中正常打开。
 
-#### 版本更新方法（不丢盒子与皮肤配置）
+#### 版本更新方法（自动保留全部盒子、装备与皮肤配置）
 
 1. 先关闭当前正在运行的 BP 助手窗口；
-2. 到 [Releases 最新版本页面](https://github.com/laijuncheng-ljc/open-bp-assistant/releases/latest) 下载新版本 `OpenBPAssistant-Windows-x64.zip`；
-3. 解压覆盖到原目录，或把旧目录里的 **`user_data`** 文件夹复制到新解压的 `OpenBPAssistant` 目录下，你配好的 15 人盒子、装备附魔和本机补录的皮肤都会完整保留。
+2. 到 [Releases 最新版本页面](https://github.com/laijuncheng-ljc/open-bp-assistant/releases/latest) 下载新版本 `OpenBPAssistant-Windows-x64.zip` 并解压运行 **`OpenBPAssistant.exe`**；
+3. **配置自动保留**：
+   - 从 `v1.1.2` 起，个人 15 人盒子、偏好分档、装备附魔、标框与补录皮肤自动保存在 Windows 系统用户目录（`%LOCALAPPDATA%\OpenBPAssistant\user_data`），以后每次下载新版哪怕删掉旧文件夹、解压到任意新目录，配置也会**自动继承不丢失**；
+   - **首次从旧版（`v1.1.0` / `v1.1.1`）升级**：直接把新版解压覆盖到原来的 `OpenBPAssistant` 文件夹（或解压到同父目录下），启动一次即可自动把旧目录 `user_data` 迁移到系统用户目录，无需手工复制（如需 U 盘纯便携模式，可在 `.exe` 同目录建一个空文件 `portable.flag`）。
 
 ---
 
@@ -62,7 +64,7 @@ $env:PYTHONPATH="src"; python -m open_bp.cli desktop
 
 - **双击 `OpenBPAssistant.exe` 弹系统拦截或小窗异常**：SmartScreen 点「更多信息」→「仍要运行」；若小窗打不开，改双击同目录下的 `网页模式启动(备用).cmd`。
 - **截屏识别不到或报错**：确认游戏窗口处于可见状态、未最小化且未被其他窗口挡住；可先点「标框」预览检查识别框。
-- **个人配置与皮肤保存在哪？**：个人盒子、装备、快照、API 密钥与右键校准的皮肤模板均只保存在程序目录下的 `user_data/` 文件夹，升级新版时保留或复制该文件夹即可无缝继承。
+- **个人配置与皮肤保存在哪？**：一键打包版默认将个人盒子、装备、快照、API 密钥与右键校准的皮肤模板保存在 `%LOCALAPPDATA%\OpenBPAssistant\user_data`（首次从旧版升级时会自动从旧 `user_data/` 无损迁移），后续下载新版本解压到任何位置都会自动保留；如希望改回程序同目录保存，可在 `.exe` 旁新建空文件 `portable.flag`。
 
 ---
 
