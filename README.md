@@ -14,42 +14,36 @@
 
 ---
 
-## 安装与启动
+## 安装与更新
 
-> **重要建议**：强烈建议直接把**源码拉到本地自己运行**（代码透明、更新方便、稳定可控）；**不建议使用一键打包 `.exe` 版**（容易触发系统安全拦截、SmartScreen 误报或各类打包环境兼容问题）。
+### 方式一：下载一键打包版（推荐，免装 Python）
 
-### 方式一：拉取源码本地运行（强烈推荐）
+1. **下载最新版**：打开 [Releases 最新版本页面](https://github.com/laijuncheng-ljc/open-bp-assistant/releases/latest)，下载 **`OpenBPAssistant-Windows-x64.zip`**。
+2. **完整解压**：右键压缩包选择「全部解压缩」到本地文件夹（**不要**在压缩包预览里直接双击运行）。
+3. **一键启动**：进入解压后的 `OpenBPAssistant` 目录，双击 **`OpenBPAssistant.exe`** 即可弹出贴边小窗。
+   - 首次打开若弹出 Windows SmartScreen 提示，点「**更多信息**」→「**仍要运行**」。
+   - 若个别系统下桌面小窗异常，直接双击同目录的 **`网页模式启动(备用).cmd`**，会在浏览器中正常打开。
 
-1. **获取代码**：
-   ```powershell
-   git clone https://github.com/laijuncheng-ljc/open-bp-assistant.git
-   cd open-bp-assistant
-   ```
-   （不习惯用 Git 也可以点右上角绿色 **`Code`** → **`Download ZIP`** 并**完整解压**。）
-2. **安装 Python 3.11+**：前往 [python.org/downloads](https://www.python.org/downloads/) 下载安装，安装界面底部**务必勾选 `Add python.exe to PATH`**。
-3. **安装依赖（仅首次）**：
-   ```powershell
-   pip install -i https://mirrors.aliyun.com/pypi/simple/ pillow numpy
-   ```
-   （不想敲命令也可双击根目录的 **`首次安装依赖.cmd`**，会自动用阿里云/清华源安装。）
-4. **启动助手**：
-   - **命令行桌面侧边栏（推荐）**：
-     ```powershell
-     $env:PYTHONPATH="src"; python -m open_bp.cli desktop
-     ```
-     （CMD：`set PYTHONPATH=src && python -m open_bp.cli desktop`）
-   - **命令行网页模式（最稳）**：
-     ```powershell
-     $env:PYTHONPATH="src"; python -m open_bp.cli serve --host 127.0.0.1 --port 8790
-     ```
-     然后浏览器打开 `http://127.0.0.1:8790`。
-   - 若想省事也可以双击 **`启动开源BP助手.cmd`** 或 **`scripts\start_open_bp.cmd`**。
+#### 版本更新方法（不丢盒子与皮肤配置）
+
+1. 先关闭当前正在运行的 BP 助手窗口；
+2. 到 [Releases 最新版本页面](https://github.com/laijuncheng-ljc/open-bp-assistant/releases/latest) 下载新版本 `OpenBPAssistant-Windows-x64.zip`；
+3. 解压覆盖到原目录，或把旧目录里的 **`user_data`** 文件夹复制到新解压的 `OpenBPAssistant` 目录下，你配好的 15 人盒子、装备附魔和本机补录的皮肤都会完整保留。
 
 ---
 
-### 方式二：Releases 一键打包版（不推荐，仅作备用）
+### 方式二：源码本地运行（开发者备用）
 
-> **不建议使用一键启动 / 打包 `.exe`**：仅在实在不便安装 Python 时再考虑使用 [Releases 页面](https://github.com/laijuncheng-ljc/open-bp-assistant/releases/latest) 的 `OpenBPAssistant-Windows-x64.zip`（下载后需完整解压再运行 `OpenBPAssistant.exe`）。首次打开若弹 SmartScreen，点「更多信息」→「仍要运行」；如遇小窗异常可改用包内 `网页模式启动(备用).cmd`。
+如需自行修改代码，可安装 Python 3.11+（安装时勾选 `Add python.exe to PATH`）并拉取源码：
+
+```powershell
+git clone https://github.com/laijuncheng-ljc/open-bp-assistant.git
+cd open-bp-assistant
+pip install -i https://mirrors.aliyun.com/pypi/simple/ pillow numpy
+$env:PYTHONPATH="src"; python -m open_bp.cli desktop
+```
+
+（网页模式：`$env:PYTHONPATH="src"; python -m open_bp.cli serve --host 127.0.0.1 --port 8790`；也可双击根目录的 `首次安装依赖.cmd` 与 `启动开源BP助手.cmd`。）
 
 ---
 
@@ -66,10 +60,9 @@
 
 ## 常见问题
 
-- **提示“未检测到 Python”**：重新运行 Python 安装包，确保勾选 **`Add python.exe to PATH`**。
-- **一键打包版黑屏、报错或被杀软拦截**：请改用上方「方式一：拉取源码本地运行」。
+- **双击 `OpenBPAssistant.exe` 弹系统拦截或小窗异常**：SmartScreen 点「更多信息」→「仍要运行」；若小窗打不开，改双击同目录下的 `网页模式启动(备用).cmd`。
 - **截屏识别不到或报错**：确认游戏窗口处于可见状态、未最小化且未被其他窗口挡住；可先点「标框」预览检查识别框。
-- **个人配置与皮肤保存在哪？**：内置头像在 `assets/portraits/`；个人盒子、装备、快照、API 密钥与右键校准的皮肤模板均只保存在本机 `user_data/` 目录（不会覆盖内置头像，已在 `.gitignore` 忽略）。
+- **个人配置与皮肤保存在哪？**：个人盒子、装备、快照、API 密钥与右键校准的皮肤模板均只保存在程序目录下的 `user_data/` 文件夹，升级新版时保留或复制该文件夹即可无缝继承。
 
 ---
 
